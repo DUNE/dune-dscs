@@ -25,6 +25,7 @@ Outputs in --output-dir (never overwritten):
 import argparse
 import asyncio
 import csv
+import gc
 import json
 import math
 import os
@@ -71,7 +72,12 @@ COLUMNS = [
     "total_mean_ms", "total_p95_ms", "total_max_ms",
     "lateness_mean_ms", "lateness_p95_ms", "lateness_max_ms", "overruns",
     "loop_lag_mean_ms", "loop_lag_p95_ms", "loop_lag_max_ms",
+    # Python garbage collection (only with --log-gc; empty otherwise).
+    "gc_collections", "gc_total_ms", "gc_gen2_count", "gc_gen2_max_ms",
 ]
+POLL_COLUMNS = ["window", "device", "device_id", "cycle", "start_unix_s", "start_phase_s",
+                "lateness_ms", "queue_ms", "query_ms", "publish_ms", "total_ms", "error"]
+GC_COLUMNS = ["time_utc", "window", "generation", "duration_ms", "collected", "uncollectable"]
 
 
 def percentile(values, percent):
@@ -151,15 +157,16 @@ class Recorder:
         self.requests_ms = []
         self.tx = self.rx = 0
         self.lag_ms = []
+        self.gc = []                # (generation, duration ms, collected, uncollectable, time_utc)
 
     def poll(self, device, timings, error):
-        self.polls.append((device.id, timings, error, len(device.variables)))
+        self.polls.append((device.id, timings, error, len(device.variables), time.time()))
         if error is None:
             self.last_ok[device.id] = self.loop.time()
             self.ever_ok.add(device.id)
 
     def take(self):
-        window = (self.polls, self.requests_ms, self.tx, self.rx, self.lag_ms)
+        window = (self.polls, self.requests_ms, self.tx, self.rx, self.lag_ms, self.gc)
         self.reset()
         return window
 
@@ -191,12 +198,12 @@ def instrument(bridge, recorder):
 
 
 def make_row(number, window_number, window_s, sample, window, ages, period, variables):
-    polls, requests, tx, rx, lags = window
+    polls, requests, tx, rx, lags, gcs = window
     timeouts = comm = decode = successes = node_writes = opcua_writes = 0
     error_types = {}
     devices_polled, devices_ok = set(), set()
     timing = {key: [] for key in ("query_ms", "queue_ms", "publish_ms", "total_ms", "start_lateness_ms")}
-    for device_id, timings, error, nvars in polls:
+    for device_id, timings, error, nvars, _ in polls:
         devices_polled.add(device_id)
         for key in timing:
             timing[key].append(timings[key])
@@ -246,7 +253,34 @@ def make_row(number, window_number, window_s, sample, window, ages, period, vari
         "overruns": sum(t > period * 1000 for t in tot),
         "loop_lag_mean_ms": mean(lags), "loop_lag_p95_ms": percentile(lags, 95),
         "loop_lag_max_ms": max(lags, default=None),
+        **(gc_columns(gcs) if gc.callbacks and gc_timer in gc.callbacks else {}),
     }
+
+
+def gc_columns(gcs):
+    full = [ms for generation, ms, *_ in gcs if generation == 2]
+    return {"gc_collections": len(gcs), "gc_total_ms": sum(ms for _, ms, *_ in gcs),
+            "gc_gen2_count": len(full), "gc_gen2_max_ms": max(full, default=None)}
+
+
+class GcTimer:
+    """gc.callbacks hook: time every collection. Called inside the collector, so it only
+    appends to a list; the event file is written at the end of each window."""
+
+    def __init__(self, recorder):
+        self.recorder, self.started = recorder, None
+
+    def __call__(self, phase, info):
+        if phase == "start":
+            self.started = time.perf_counter()
+        elif self.started is not None:
+            self.recorder.gc.append((info["generation"], (time.perf_counter() - self.started) * 1000,
+                                     info["collected"], info["uncollectable"],
+                                     datetime.now(timezone.utc).isoformat()))
+            self.started = None
+
+
+gc_timer = None  # the installed GcTimer, if --log-gc
 
 
 async def lag_loop(recorder):
@@ -272,6 +306,45 @@ async def run(args, config, config_path, period, csv_path, settings_path, settin
     window_s = args.window if args.window is not None else period
     helpers = []
     written = 0
+    global gc_timer
+    gc_file = gc_writer = None
+    if args.log_gc:
+        gc_timer = GcTimer(recorder)
+        gc.callbacks.append(gc_timer)
+        gc_file = open(args.output_dir / f"gc_N{args.devices}.csv", "x", newline="")
+        gc_writer = csv.writer(gc_file)
+        gc_writer.writerow(GC_COLUMNS)
+
+    poll_file = poll_writer = None
+    if args.log_polls:
+        poll_file = open(args.output_dir / f"polls_N{args.devices}.csv", "x", newline="")
+        poll_writer = csv.writer(poll_file)
+        poll_writer.writerow(POLL_COLUMNS)
+    device_number = {d.id: i + 1 for i, d in enumerate(config.devices)}  # 1-based, config order
+    cycles = {}
+    measure_start = None  # unix time of the first measured window; phase is relative to it
+
+    def write_polls(window_number, polls):
+        if poll_writer is None:
+            return
+        for device_id, timings, error, _, finished in polls:
+            start = finished - timings["total_ms"] / 1000
+            cycles[device_id] = cycles.get(device_id, 0) + 1
+            poll_writer.writerow([
+                window_number, device_number[device_id], device_id, cycles[device_id], round(start, 6),
+                round((start - measure_start) % period, 6),
+                *(round(timings[k], 3) for k in ("start_lateness_ms", "queue_ms", "query_ms", "publish_ms",
+                                                   "total_ms")),
+                "" if error is None else type(error).__name__])
+        poll_file.flush()
+
+    def write_gc(window_number, events):
+        if gc_writer is None:
+            return
+        for generation, ms, collected, uncollectable, stamp in events:
+            if generation == 2:  # full collections only; gen 0/1 are summed in the window CSV
+                gc_writer.writerow([stamp, window_number, generation, round(ms, 3), collected, uncollectable])
+        gc_file.flush()
 
     async def wait(seconds):
         """Sleep, but return True early on stop or if a polling task died."""
@@ -289,6 +362,15 @@ async def run(args, config, config_path, period, csv_path, settings_path, settin
         stream.flush()
         try:
             await bridge.start()
+            if args.gc_freeze:
+                # Same as one gc.freeze() call at the end of Bridge.start(): the address space and
+                # clients built at start-up are moved to the permanent generation, so later full
+                # collections no longer walk them.
+                gc.collect()
+                gc.freeze()
+                settings["gc_frozen_objects"] = gc.get_freeze_count()
+                print(f"gc.freeze(): {gc.get_freeze_count()} objects moved to the permanent generation",
+                      flush=True)
             helpers.append(asyncio.create_task(lag_loop(recorder)))
             print(f"Bridge PID {os.getpid()} serving {config.endpoint}: N={args.devices}, "
                   f"{variables} variables, period {period} s, timeout {config.timeout} s, "
@@ -304,7 +386,8 @@ async def run(args, config, config_path, period, csv_path, settings_path, settin
                       flush=True)
                 if args.require_all:
                     raise RuntimeError("not all emulators answered during warm-up (are they running?)")
-            recorder.take()
+            write_gc(0, recorder.take()[-1])  # warm-up collections are logged as window 0
+            measure_start = time.time()
             sampler.sample()  # CPU baseline for the first window.
             print(f"Warm-up finished. Measuring windows of {window_s} s.", flush=True)
             started = previous = loop.time()
@@ -314,8 +397,11 @@ async def run(args, config, config_path, period, csv_path, settings_path, settin
                 if await wait(max(0.0, started + number * window_s - loop.time())):
                     break  # Discard the incomplete window, like an interrupted old cycle.
                 now = loop.time()
-                row = make_row(args.devices, number, now - previous, sampler.sample(), recorder.take(),
+                window = recorder.take()
+                row = make_row(args.devices, number, now - previous, sampler.sample(), window,
                                recorder.value_ages(), period, variables)
+                write_gc(number, window[-1])
+                write_polls(number, window[0])
                 previous = now
                 writer.writerow(row)
                 stream.flush()
@@ -325,12 +411,19 @@ async def run(args, config, config_path, period, csv_path, settings_path, settin
                       f"ok {row['successes']} fail {fmt(row['failure_percent'], '.1f')}% | "
                       f"req p50 {fmt(row['request_median_ms'], '.2f')} ms | "
                       f"lateness max {fmt(row['lateness_max_ms'], '.0f')} ms | "
-                      f"CPU {fmt(row['cpu_percent'], '.1f')}% | RAM {fmt(row['ram_mb'], '.1f')} MB", flush=True)
+                      f"CPU {fmt(row['cpu_percent'], '.1f')}% | RAM {fmt(row['ram_mb'], '.1f')} MB"
+                      + (f" | full gc {row['gc_gen2_count']}x max {fmt(row['gc_gen2_max_ms'], '.0f')} ms"
+                         if args.log_gc else ""), flush=True)
         finally:
             for task in helpers:
                 task.cancel()
             await asyncio.gather(*helpers, return_exceptions=True)
             await bridge.close()
+            if gc_timer is not None:
+                gc.callbacks.remove(gc_timer)
+                gc_file.close()
+            if poll_file is not None:
+                poll_file.close()
             settings.update(finished_utc=datetime.now(timezone.utc).isoformat(), windows_written=written,
                             interrupted=stop.is_set())
             settings_path.write_text(json.dumps(settings, indent=2) + "\n")
@@ -355,6 +448,12 @@ def parse_arguments():
     parser.add_argument("--endpoint", default=DEFAULT_ENDPOINT,
                         help=f"OPC UA endpoint the bridge serves (default {DEFAULT_ENDPOINT}; env STRESS_ENDPOINT)")
     parser.add_argument("--metrics-interval", type=float, default=5, help="bridge JSON snapshot period")
+    parser.add_argument("--log-gc", action="store_true",
+                        help="time every garbage collection: gc_* CSV columns + gc_N<N>.csv (full collections)")
+    parser.add_argument("--log-polls", action="store_true",
+                        help="write every measured poll to polls_N<N>.csv (device, cycle, lateness, timings)")
+    parser.add_argument("--gc-freeze", action="store_true",
+                        help="call gc.freeze() right after the bridge has started (test for GC pauses)")
     parser.add_argument("--require-all", action="store_true",
                         help="abort after warm-up if any emulator never answered")
     args = parser.parse_args()
@@ -395,7 +494,9 @@ def main():
     config_path = args.output_dir / f"bridge_N{n}.yaml"
     settings_path = args.output_dir / f"bridge_N{n}_settings.json"
     metrics_path = args.output_dir / f"bridge_metrics_N{n}.json"
-    for path in (csv_path, config_path, settings_path, metrics_path):
+    gc_path = args.output_dir / f"gc_N{n}.csv"
+    polls_path = args.output_dir / f"polls_N{n}.csv"
+    for path in (csv_path, config_path, settings_path, metrics_path, gc_path, polls_path):
         if path.exists():
             sys.exit(f"Existing file: {path}\nChoose another --output-dir for a new experiment.")
     try:
@@ -418,6 +519,7 @@ def main():
         "window_s": args.window if args.window is not None else period,
         "warmup_s": args.warmup, "windows_requested": args.windows,
         "metrics_interval_s": args.metrics_interval,
+        "log_gc": args.log_gc, "gc_freeze": args.gc_freeze, "log_polls": args.log_polls,
         "open_file_limit": {"soft": file_limit[0], "hard": file_limit[1]},
         "csv_notes": {
             "window": "fixed time window; replaces the old polling cycle",
@@ -429,6 +531,8 @@ def main():
             "node_writes": "measurement values written with Good quality",
             "opcua_writes": "all OPC UA writes incl. bad-quality values and status nodes",
             "devices_stale": "devices whose last successful poll is older than 2 periods",
+            "gc_*": "--log-gc only: all collections in the window (count, summed pause) and full "
+                    "(generation 2) collections (count, longest pause); gc_N<N>.csv lists each full one",
         },
     }
     try:
