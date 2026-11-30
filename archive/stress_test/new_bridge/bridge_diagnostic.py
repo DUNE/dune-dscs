@@ -19,7 +19,8 @@ Outputs in --output-dir (never overwritten):
   bridge_N<N>.csv            one row per measured window
   bridge_N<N>.yaml           the exact bridge configuration used
   bridge_N<N>_settings.json  run settings, software versions, start/end time
-  bridge_metrics_N<N>.json   the bridge's own --metrics snapshot (lifetime totals)
+  bridge_metrics_N<N>.json   the bridge's own --metrics snapshot (lifetime totals);
+                             not written with --no-bridge-metrics
 """
 
 import argparse
@@ -175,6 +176,20 @@ class Recorder:
         return [now - self.last_ok.get(device, self.started) for device in self.device_ids]
 
 
+class NoBridgeMetrics:
+    """Stand-in for normal use (bridge started without --metrics): no per-poll buffers, no bridge
+    loop-lag probe, no snapshot, no JSON. Bridge._poll still calls record(), which our hook needs."""
+
+    def record(self, device, timings, error):
+        pass
+
+    async def start(self):
+        pass
+
+    async def close(self):
+        pass
+
+
 def instrument(bridge, recorder):
     original_record = bridge.metrics.record
 
@@ -298,7 +313,9 @@ async def run(args, config, config_path, period, csv_path, settings_path, settin
         loop.add_signal_handler(sig, stop.set)
 
     metrics_path = args.output_dir / f"bridge_metrics_N{args.devices}.json"
-    bridge = bridge_module.Bridge(config, metrics_path, args.metrics_interval)
+    bridge = bridge_module.Bridge(config, None if args.no_bridge_metrics else metrics_path, args.metrics_interval)
+    if args.no_bridge_metrics:
+        bridge.metrics = NoBridgeMetrics()
     recorder = Recorder([d.id for d in config.devices], loop)
     instrument(bridge, recorder)
     sampler = ProcessSampler(os.getpid())
@@ -448,6 +465,8 @@ def parse_arguments():
     parser.add_argument("--endpoint", default=DEFAULT_ENDPOINT,
                         help=f"OPC UA endpoint the bridge serves (default {DEFAULT_ENDPOINT}; env STRESS_ENDPOINT)")
     parser.add_argument("--metrics-interval", type=float, default=5, help="bridge JSON snapshot period")
+    parser.add_argument("--no-bridge-metrics", action="store_true",
+                        help="normal use: start the bridge without its own metrics (no buffers, probe, snapshot)")
     parser.add_argument("--log-gc", action="store_true",
                         help="time every garbage collection: gc_* CSV columns + gc_N<N>.csv (full collections)")
     parser.add_argument("--log-polls", action="store_true",
@@ -518,7 +537,8 @@ def main():
         "variables_per_device": len(config.devices[0].variables),
         "window_s": args.window if args.window is not None else period,
         "warmup_s": args.warmup, "windows_requested": args.windows,
-        "metrics_interval_s": args.metrics_interval,
+        "metrics_interval_s": None if args.no_bridge_metrics else args.metrics_interval,
+        "bridge_metrics": not args.no_bridge_metrics,
         "log_gc": args.log_gc, "gc_freeze": args.gc_freeze, "log_polls": args.log_polls,
         "open_file_limit": {"soft": file_limit[0], "hard": file_limit[1]},
         "csv_notes": {
