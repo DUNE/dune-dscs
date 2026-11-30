@@ -274,12 +274,47 @@ def setting_text(datasets):
             f"window {settings.get('window_s')} s.")
 
 
-def plot_all(datasets, summary, runs, old_summary, old_runs, args, disclaimer=None, works=None):
+def old_rate_totals(datasets):
+    """Old bridge: successful reads and variable writes divided by summed cycle time."""
+    rows = []
+    for item in datasets:
+        data = item["data"]
+        seconds = data["cycle_s"].sum()
+        rows.append({"N": item["N"], "acquisitions_per_s": data["successes"].sum() / seconds,
+                     "node_writes_per_s": data["node_writes"].sum() / seconds})
+    return pd.DataFrame(rows, columns=["N", "acquisitions_per_s", "node_writes_per_s"]).sort_values("N")
+
+
+def rate_comparison(pdf, runs, old_rates, args, disclaimer):
+    fig, axes = plt.subplots(1, 2, figsize=(12, 4.8))
+    for ax, column, expected, title, ylabel in [
+            (axes[0], "acquisitions_per_s", "expected_acquisitions_per_s",
+             "Successful device acquisitions", "Acquisitions/s — all devices"),
+            (axes[1], "node_writes_per_s", "expected_node_writes_per_s",
+             "Good-quality variable writes", "Writes/s — all variables")]:
+        ax.plot(runs["N"], runs[expected], color=GREY, linestyle="--", linewidth=1.2,
+                label="New bridge ideal: N / period")
+        add_line(ax, runs["N"], runs[column], "New bridge", BLUE)
+        add_line(ax, old_rates["N"], old_rates[column], "Old bridge", ORANGE)
+        ax.set_title(title)
+        ax.set_ylabel(ylabel)
+        ax.set_ylim(bottom=0)
+        style_axis(ax, versus_n=True)
+        add_legend(ax)
+    save_plot(fig, "comparison_operation_rates_vs_N", pdf, args,
+              "Successful operations divided by measured time over all analysed windows/cycles. "
+              "New: fixed period, so the rate follows N / period. Old: polls all devices then sleeps 1 s, "
+              "so it has no fixed period and its rate is set by how fast a cycle completes. " + disclaimer)
+
+
+def plot_all(datasets, summary, runs, old_summary, old_runs, args, disclaimer=None, works=None,
+             old_rates=None):
     base_note = "Bands show variation across windows, not confidence intervals. " + setting_text(datasets)
     old_note = f" {disclaimer}" if disclaimer else ""
     with PdfPages(args.output_dir / "bridge_results.pdf") as pdf:
         if disclaimer:
             disclaimer_page(pdf, *works, disclaimer, args)
+            rate_comparison(pdf, runs, old_rates, args, disclaimer)
         # Each metric versus N, with the old bridge overlaid where comparable.
         for metric, (title, ylabel) in METRICS.items():
             if metric not in set(summary["metric"]):
@@ -497,7 +532,7 @@ def main():
     print("Files used:")
     for item in datasets:
         print(f"  {item['file'].name}: N={item['N']}, {len(item['data'])} windows")
-    old_summary = old_runs = disclaimer = works = None
+    old_summary = old_runs = old_rates = disclaimer = works = None
     if args.compare_dir:
         old = load(args.compare_dir, "cycle_s", 0, args.devices)
         if not old:
@@ -505,6 +540,7 @@ def main():
         print(f"Comparison: {len(old)} old-bridge files from {args.compare_dir}")
         old_summary = summarize(old, set(COMPARABLE.values()) | {"update_total_ms"})
         old_runs = old_failure_totals(old)
+        old_rates = old_rate_totals(old)
         works = (workload(datasets, new=True), workload(old, new=False))
         disclaimer = disclaimer_text(*works)
         print(disclaimer)
@@ -522,7 +558,7 @@ def main():
         {k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()}, indent=2) + "\n")
     if works:
         pd.concat(works).to_csv(args.output_dir / "comparison_workload.csv", index=False)
-    plot_all(datasets, summary, runs, old_summary, old_runs, args, disclaimer, works)
+    plot_all(datasets, summary, runs, old_summary, old_runs, args, disclaimer, works, old_rates)
     print(f"Reports saved in {args.output_dir} (bridge_results.pdf, PNGs, CSV summaries)")
 
 
