@@ -118,9 +118,9 @@ The board version and deployed firmware still need checking. The bridge's
 default two-second timeout is too short for this profile; use a longer timeout
 and a polling period suitable for the fleet's concurrency limit.
 
-Configuration waits use provisional defaults of 3 s for WIB and 0.5 s for
-DAPHNE, based on reported ProtoDUNE DAQ timings. WIB power and PDU SET use
-50 ms placeholders.
+Configuration waits use 16.10 s for four-FEMB WIB and 2.69 s for five-AFE
+DAPHNE, from the source models. WIB power and PDU SET use 50 ms placeholders.
+Hardware configuration times have not been measured.
 
 `delays_ms` maps native operation names to lists of waits in milliseconds.
 Samples repeat in order; operations absent from the file remain immediate.

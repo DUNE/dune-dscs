@@ -1,8 +1,8 @@
 {
   "kind": "daphne",
-  "basis": "Reads measured on np04-onl-004 to np04-daphne-015 (10.73.137.16:40001), 2026-11-10; five samples per operation. First info sample includes connection setup. GeneralInfo can contain cached sensor values. Configure uses a provisional 500ms based on the reported sub-second ProtoDUNE DAQ configuration time.",
+  "basis": "Reads measured on np04-onl-004 to np04-daphne-015 (10.73.137.16:40001), 2026-11-10; five samples per operation. First info sample includes connection setup. GeneralInfo can contain cached sensor values. Configure is a source-based estimate from the October 2026 model: 30.1ms resets and settling plus 5*(512+16+4)*1ms for five-AFE alignment; hardware configuration was not timed.",
   "delays_ms": {
-    "MT2_CONFIGURE_FE_REQ": [500],
+    "MT2_CONFIGURE_FE_REQ": [2690.1],
     "MT2_READ_GENERAL_INFO_REQ": [
       0.3514409763738513,
       1.115242950618267,
