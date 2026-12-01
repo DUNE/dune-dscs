@@ -1,4 +1,4 @@
-"""Read native devices and publish a common, read-only OPC UA view."""
+"""Read and optionally configure native devices through OPC UA."""
 
 import argparse
 import asyncio
@@ -17,7 +17,14 @@ from asyncua import Server, ua
 from google.protobuf.message import DecodeError
 from pysnmp.hlapi.v3arch.asyncio import SnmpEngine
 
-from .bridge_clients import DAPHNE_READS, WIB_READS, BoardClient, PduClient
+from .bridge_clients import (
+    BOARD_COMMANDS,
+    DAPHNE_READS,
+    WIB_READS,
+    BoardClient,
+    CommandRejected,
+    PduClient,
+)
 from .metrics import BridgeMetrics
 
 LOG = logging.getLogger(__name__)
@@ -25,6 +32,7 @@ NAMESPACE = "urn:dune:dscs:bridge"
 NAME = re.compile(r"[A-Za-z][A-Za-z0-9_-]*\Z")
 TYPES = {name: ua.VariantType[name] for name in
          ("Boolean", "Int32", "UInt32", "Int64", "UInt64", "Double", "String")}
+COMMANDS = {**BOARD_COMMANDS, "pdu": ("SetOutlets",)}
 RESERVED = {"Technology", "Endpoint", "Available", "Sequence", "LastSuccess", "LastError"}
 
 
@@ -68,6 +76,7 @@ class Device:
     variables: dict[str, Variable]
     community: str = "private"
     period: float = 1.0
+    command_timeout: float | None = None
 
 
 @dataclass
@@ -77,6 +86,7 @@ class Config:
     namespace: str = NAMESPACE
     timeout: float = 2.0
     concurrency: int = 32
+    command_concurrency: int = 64
 
 
 def load_config(path, kinds=None):
@@ -100,8 +110,10 @@ def load_config(path, kinds=None):
 def validate(config):
     if not config.devices or len({d.id for d in config.devices}) != len(config.devices):
         raise ValueError("devices must be non-empty and have unique IDs")
-    if type(config.concurrency) is not int or config.concurrency < 1:
-        raise ValueError("concurrency must be a positive integer")
+    for limit in ("concurrency", "command_concurrency"):
+        value = getattr(config, limit)
+        if type(value) is not int or value < 1:
+            raise ValueError(f"{limit} must be a positive integer")
     if not math.isfinite(config.timeout) or config.timeout <= 0:
         raise ValueError("timeout must be positive and finite")
     endpoint = urlsplit(config.endpoint)
@@ -117,11 +129,16 @@ def validate(config):
             raise ValueError(f"{device.id}: expected {scheme}://host:port")
         if not math.isfinite(device.period) or device.period <= 0 or not device.variables:
             raise ValueError(f"{device.id}: period must be positive; variables cannot be empty")
+        if device.command_timeout is not None and (
+                type(device.command_timeout) not in (int, float)
+                or not math.isfinite(device.command_timeout) or device.command_timeout <= 0):
+            raise ValueError(f"{device.id}: command_timeout must be positive and finite")
+        commands = COMMANDS[device.kind] if device.command_timeout is not None else ()
         for name, variable in device.variables.items():
             if (isinstance(variable.scale, bool) or not isinstance(variable.scale, (int, float))
                     or not math.isfinite(variable.scale) or variable.type != "Double" and variable.scale != 1):
                 raise ValueError(f"{device.id}.{name}: scale must be finite and is only supported for Double")
-            if not NAME.fullmatch(name) or name in RESERVED or variable.type not in TYPES:
+            if not NAME.fullmatch(name) or name in RESERVED or name in commands or variable.type not in TYPES:
                 raise ValueError(f"{device.id}: invalid variable name or type: {name}")
             if device.kind == "pdu":
                 if not re.fullmatch(r"\d+(\.\d+)+", variable.source):
@@ -140,6 +157,9 @@ class Bridge:
         self.server = Server()
         self.clients, self.nodes = {}, {}
         self.tasks = []
+        self.locks = {}
+        self.commands = {}
+        self.command_limit = asyncio.Semaphore(config.command_concurrency)
         self.context = None
         self.snmp = None
         self._started = False
@@ -185,6 +205,13 @@ class Bridge:
                 self.clients[device.id] = PduClient(endpoint.hostname, endpoint.port, device.community,
                     self.snmp, self.config.timeout) if device.kind == "pdu" else BoardClient(
                         device.kind, device.endpoint, self.context)
+                self.locks[device.id] = asyncio.Lock()
+                if device.command_timeout is not None:
+                    for name in COMMANDS[device.kind]:
+                        await folder.add_method(
+                            ua.NodeId(f"Devices.{device.id}.{name}", index), ua.QualifiedName(name, index),
+                            self.command_method(folder.nodeid, device, name),
+                            [ua.VariantType.String], [ua.VariantType.String])
             await self.server.start()
             if self.metrics is not None:
                 await self.metrics.start()
@@ -198,10 +225,14 @@ class Bridge:
     async def close(self):
         if not self._started:
             return
-        for task in self.tasks:
+        self._started = False
+        tasks = [*self.tasks, *self.commands.values()]
+        for task in tasks:
             task.cancel()
-        await asyncio.gather(*self.tasks, return_exceptions=True)
+        await asyncio.gather(*tasks, return_exceptions=True)
         self.tasks.clear()
+        self.commands.clear()
+        self.locks.clear()
         if self.metrics is not None:
             await self.metrics.close()
         await asyncio.gather(*(client.close() for client in self.clients.values()))
@@ -214,7 +245,45 @@ class Bridge:
             self.context = None
         await self.server.stop()
         self.nodes.clear()
-        self._started = False
+
+    def command_method(self, object_id, device, name):
+        async def execute(parent, *args):
+            if parent != object_id:
+                return ua.StatusCode(ua.StatusCodes.BadMethodInvalid)
+            if len(args) != 1 or args[0].VariantType != ua.VariantType.String or not isinstance(args[0].Value, str):
+                return ua.StatusCode(ua.StatusCodes.BadInvalidArgument)
+            if not self._started or device.id in self.commands:
+                return ua.StatusCode(ua.StatusCodes.BadServerTooBusy)
+
+            async def apply():
+                async with self.locks[device.id]:
+                    client = self.clients[device.id]
+                    options = {"timeout": device.command_timeout} if device.kind == "pdu" else {}
+                    return await client.configure(name, args[0].Value, **options)
+
+            async def configure():
+                async with self.command_limit:
+                    return await asyncio.wait_for(apply(), device.command_timeout)
+
+            task = self.commands[device.id] = asyncio.create_task(configure())
+            try:
+                return [ua.Variant(await task, ua.VariantType.String)]
+            except (ValueError, DecodeError, CommandRejected, ConnectionError, TimeoutError,
+                    asyncio.TimeoutError) as error:
+                LOG.info("%s %s: %s", device.id, name, error)
+                code = {
+                    ValueError: ua.StatusCodes.BadInvalidArgument,
+                    DecodeError: ua.StatusCodes.BadDecodingError,
+                    CommandRejected: ua.StatusCodes.BadRequestNotAllowed,
+                    ConnectionError: ua.StatusCodes.BadNoCommunication,
+                    TimeoutError: ua.StatusCodes.BadTimeout,
+                    asyncio.TimeoutError: ua.StatusCodes.BadTimeout,
+                }
+                return ua.StatusCode(next(status for kind, status in code.items() if isinstance(error, kind)))
+            finally:
+                self.commands.pop(device.id, None)
+
+        return execute
 
     async def _poll(self, device, limiter):
         nodes = self.nodes[device.id]
@@ -230,7 +299,7 @@ class Bridge:
             previous_start = started
             query_started, query_ms, error_object = started, 0, None
             try:
-                async with limiter:
+                async with self.locks[device.id], limiter:
                     query_started = asyncio.get_running_loop().time()
                     try:
                         readings = await asyncio.wait_for(

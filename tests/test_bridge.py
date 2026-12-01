@@ -89,7 +89,8 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
                    {'Temperature': Variable('sensors.ad7414_49_temp', unit='degC'),
                     'Femb0On': Variable('femb.femb_power.0', 'Boolean')}, period=0.05),
             Device('daphne-1', 'daphne', f'tcp://127.0.0.1:{self.daphne_port}',
-                   {'Register': Variable('test_register.value', 'UInt32')}, period=0.05),
+                   {'Register': Variable('test_register.value', 'UInt32'),
+                    'Threshold': Variable('counters.snapshots.0.threshold', 'UInt32')}, period=0.05),
             Device('pdu-1', 'pdu', f'udp://127.0.0.1:{self.pdu.port}',
                    {'OutletOn': Variable('1.3.6.1.4.1.13742.6.4.1.2.1.3.1.1',
                                          'Boolean', values={7: True, 8: False})}, period=0.05),
@@ -149,6 +150,38 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         async def on():
             return await self.node('pdu-1', 'OutletOn').read_value()
         await eventually(on)
+
+    async def test_configuration_methods_apply_native_state(self):
+        for device in self.config.devices:
+            device.command_timeout = 1
+        await self.start_bridge()
+
+        async def call(device, method, *args):
+            node = self.client.get_node(ua.NodeId(f'Devices.{device}', self.index))
+            return await node.call_method(self.node(device, method), *args)
+
+        await call('wib-1', 'ConfigurePower', '{"ldoA0": 2.5}')
+        await call('wib-1', 'PowerWIB', '{"femb0": true}')
+        await call('wib-1', 'ConfigureWIB', '{"fembs": [{"enabled": false, "gain": 3}]}')
+        with self.assertRaises(ua.UaStatusCodeError) as invalid:
+            await call('wib-1', 'ConfigureWIB', '{"unknown": true}')
+        self.assertEqual(invalid.exception.code, ua.StatusCodes.BadInvalidArgument)
+        await call('wib-1', 'ConfigureWIB', '{"fembs": [{"enabled": true, "gain": 3}]}')
+        await call('daphne-1', 'ConfigureDAPHNE',
+                   '{"channels": [{"id": 0}], "afes": [{"id": 0, "vBias": 800}], "selfTriggerThreshold": 123}')
+        with self.assertRaises(ua.UaStatusCodeError) as rejected:
+            await call('daphne-1', 'ConfigureDAPHNE', '{"channels": [{"id": 40}]}')
+        self.assertEqual(rejected.exception.code, ua.StatusCodes.BadRequestNotAllowed)
+        await call('pdu-1', 'SetOutlets', '{"1": true, "2": true}')
+        self.assertTrue(self.pdu.model.outlets[2])
+
+        async def configured():
+            return await self.client.read_values([
+                self.node('wib-1', 'Femb0On'), self.node('daphne-1', 'Threshold'),
+                self.node('pdu-1', 'OutletOn'),
+            ]) == [True, 123, True]
+
+        await eventually(configured)
 
     async def test_device_loss_preserves_sample_time_and_recovers(self):
         await self.start_bridge()

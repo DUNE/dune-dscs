@@ -21,11 +21,12 @@ class WibTests(unittest.IsolatedAsyncioTestCase):
     async def test_configuration_readback(self):
         model = Wib()
         request = pb.ConfigureWIB()
-        request.fembs.add(enabled=True)
+        request.fembs.add(enabled=True, gain=3)
         request.fembs.add(enabled=False)
         request.fembs.add(enabled=True)
         response = await self.request(model, request, pb.Status)
         self.assertTrue(response.success)
+        self.assertEqual(model.config, request)
         status = await self.request(model, pb.GetFEMBStatus(), pb.GetFEMBStatus.FEMBStatus)
         self.assertEqual(list(status.femb_power), [True, False, True, False])
 

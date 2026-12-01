@@ -28,7 +28,7 @@ class Timing:
         return cls(profile["delays_ms"])
 
     def seconds(self, operation):
-        values = self.samples.get(operation)
+        values = self.samples.get(operation) or self.samples.get(operation.partition(":")[0])
         return next(values) / 1000 if values is not None else 0
 
     async def wait(self, operation):

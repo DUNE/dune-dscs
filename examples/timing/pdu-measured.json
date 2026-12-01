@@ -1,7 +1,8 @@
 {
   "kind": "pdu",
-  "basis": "Raritan PX4-54A7CR-A0, serial R1460000103, from dune-fd-test01 on eno2, 2026-11-10. SNMPv2c GET only. Delays grouped by varbind count; outlet_count and outlet1_state share the one-varbind samples. Identity includes the first cold request.",
+  "basis": "GET measured on Raritan PX4-54A7CR-A0, serial R1460000103, from dune-fd-test01 on eno2, 2026-11-10. Delays grouped by varbind count; outlet_count and outlet1_state share the one-varbind samples. Identity includes the first cold request. The SET delay is a 50ms simulation assumption, not a hardware sample.",
   "delays_ms": {
+    "SetRequestPDU": [50],
     "GetRequestPDU:1": [
       3.2452790183015168,
       3.204213979188353,

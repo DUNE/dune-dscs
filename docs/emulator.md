@@ -118,6 +118,10 @@ The board version and deployed firmware still need checking. The bridge's
 default two-second timeout is too short for this profile; use a longer timeout
 and a polling period suitable for the fleet's concurrency limit.
 
+Configuration waits use 16.10 s for four-FEMB WIB and 2.69 s for five-AFE
+DAPHNE, from the source models. WIB power and PDU SET use 50 ms placeholders.
+Hardware configuration times have not been measured.
+
 `delays_ms` maps native operation names to lists of waits in milliseconds.
 Samples repeat in order; operations absent from the file remain immediate.
 Measured round trips are used as added waits, so local emulator and transport
@@ -166,3 +170,22 @@ These endpoints are a starting point for bridge tests. Before deployment, check:
 Response waits are optional. Packet loss, frozen telemetry and the full hardware
 acquisition cycle are not simulated. Current
 results do not establish bridge capacity or hardware compatibility.
+
+## VD fleet
+
+`uv run python examples/vd_fleet.py runs/vd` starts 480 WIBs, 42 DAPHNEs and
+105 PDUs with timing profiles and configuration methods enabled. It writes
+the YAML, logs and metrics for one WIB bridge, one DAPHNE bridge and eight PDU
+groups (up to 14 PDUs each). OPC UA ports start at 18000 and native ports at 19000.
+
+For multiple hosts, run the same checkout and keep `--counts` and `--port-base`
+the same on each host. The groups are `wib`, `daphne` and `pdu-1` through `pdu-8`.
+This example runs WIBs on a second host and the other groups on the bridge host.
+
+```sh
+# On the WIB host
+uv run python examples/vd_fleet.py runs/wib --emulators wib --bind-host 0.0.0.0
+# On the bridge host, in separate terminals
+uv run python examples/vd_fleet.py runs/native --emulators daphne pdu-{1..8}
+uv run python examples/vd_fleet.py runs/bridges --bridges-only --host wib=wib-host
+```
