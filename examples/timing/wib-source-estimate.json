@@ -1,11 +1,11 @@
 {
   "kind": "wib",
-  "basis": "Estimated fixed waits only; NOT hardware measurements or upper bounds. GetSensors: DUNE-DAQ/dune-wib-firmware ee0a4cd528f6e9a2fef90c205088173b149a91f2, sw/src/wib.cc read_sensors and sw/src/sensors.cc: 7*2*175ms + 8*2ms = 2466ms. ConfigureWIB: four FEMBs, 8 COLDADCs each at 500ms, plus up to 100ms SPI verification waits (October 2026 source model). PowerWIB: 50ms placeholder from the same model. Excludes I2C/syscall/network/queue time.",
+  "basis": "GetSensors: fixed waits from DUNE-DAQ/dune-wib-firmware ee0a4cd528f6e9a2fef90c205088173b149a91f2, sw/src/wib.cc and sw/src/sensors.cc: 7*2*175ms + 8*2ms = 2466ms. ConfigureWIB: provisional 3000ms based on the reported few-second ProtoDUNE DAQ configuration time. PowerWIB: 50ms placeholder.",
   "delays_ms": {
     "GetSensors": [
       2466
     ],
-    "ConfigureWIB": [16100],
+    "ConfigureWIB": [3000],
     "PowerWIB": [50]
   }
 }
