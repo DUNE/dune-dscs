@@ -118,9 +118,11 @@ The board version and deployed firmware still need checking. The bridge's
 default two-second timeout is too short for this profile; use a longer timeout
 and a polling period suitable for the fleet's concurrency limit.
 
-Configuration waits use 16.10 s for four-FEMB WIB and 2.69 s for five-AFE
-DAPHNE, from the source models. WIB power and PDU SET use 50 ms placeholders.
-Hardware configuration times have not been measured.
+Configuration waits use the per-device configure-plus-readback p95 from the
+full-fleet emulator run, 132 ms for DAPHNE and 28 ms for WIB. The complete pass
+took 343 ms for 190 DAPHNEs and 222 ms for 480 WIBs at 32 concurrent jobs per
+class. These timings describe the local emulator run. WIB power and PDU SET
+use 50 ms placeholders. [sc_emu report](https://github.com/marroyav/sc_emu/blob/2f43a1917a099538b96d7d9b7a20e0bb472912f9/evidence/configuration-20261006/full-report.json#L128-L192)
 
 `delays_ms` maps native operation names to lists of waits in milliseconds.
 Samples repeat in order; operations absent from the file remain immediate.
