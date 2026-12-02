@@ -30,6 +30,8 @@ Don't switch branches while emulators or the bridge are running.
 | `bridge_diagnostic.py` | Runs the bridge for one N and writes `bridge_N<N>.csv` |
 | `run_bridge_test.sh` | Runs the series N = 10, 110, … 1000 |
 | `plot_new_bridge_results.py` | Plots (adapted from `plotting/plot_bridge_results.py`) |
+| `gc_idle_test.py`, `cpu_idle_benchmark.py` | Small offline tests (sections 7 and 8) |
+| `plot_*.py` (others) | Figures and slides of the follow-up studies (section 8) |
 
 ## Short commands (setup_env.sh)
 
@@ -304,6 +306,91 @@ The report goes to `figures/new_bridge_scaling/`: `bridge_results.pdf`, PNGs and
 ## 5. Stop the emulators
 
 Run `emulator_fleet.py stop` on each host, as in step 1, or `new_bridge/fleet.sh stop`.
+
+## 6. Extra options of bridge_diagnostic.py
+
+These options were added for the follow-up studies (section 7). `bridge.py` itself is never
+changed: the options wrap or replace parts of it from outside, only inside the test.
+
+| Option | What it does | Extra output |
+|---|---|---|
+| `--no-bridge-metrics` | Bridge without its own `--metrics` (normal use, "mode 1") | no `bridge_metrics_N<N>.json` |
+| `--metrics-interval S` | Period of the bridge's metrics snapshot. `5` = snapshot on ("mode 2"), `1e9` = snapshot off ("mode 3") | |
+| `--log-gc` | Times every garbage collection | `gc_*` columns, `gc_N<N>.csv` (each full collection) |
+| `--gc-freeze` | Calls `gc.freeze()` after start-up, so full collections skip the start-up objects | |
+| `--gc-probe 0,6,24` | Forces and times two full collections at these windows (0 = right after start-up) | `gc_probe_N<N>.csv` |
+| `--log-polls` | Writes every poll | `polls_N<N>.csv`, see below |
+| `--stagger` | Device i starts after i/N of a period, instead of all devices at once | |
+| `--fixed-schedule` | Polls at planned start + k × period, instead of 5 s after the actual start (no drift) | |
+
+`polls_N<N>.csv` has one row per poll: `device`, `cycle` (the device's k-th poll), `start_unix_s`,
+`start_phase_s` (start time within the period), `lateness_ms`, `queue_ms` (waiting for one of the
+32 read slots), `query_ms` (device read), `publish_ms`, `total_ms`, `error`, and the round trip
+of each of the four WIB requests: `req_sensors_ms`, `req_femb_ms`, `req_timing_ms`,
+`req_version_ms` (runs from 1 Dec 2026 on). A 10 h run at N = 1000 gives about 760 MB.
+
+With `--fixed-schedule`, a poll may start less than 5 s after the previous one (it makes up for
+a late start). The bridge's `lateness_*` columns then no longer measure drift; use
+`start_unix_s` in `polls_N<N>.csv` instead.
+
+## 7. Follow-up experiments
+
+All at N = 1000 unless noted, on the bridge host, inside `screen`, from
+`~/dune-dscs/archive/stress_test` (prefix: `~/DSCS/dscs-env/bin/python -u new_bridge/bridge_diagnostic.py
+--devices 1000 --warmup 30 --require-all`). Results go to `results/<folder>`.
+
+| Experiment | Options | Folder | Plot with |
+|---|---|---|---|
+| Metrics modes and `gc.freeze()` vs N, 60 windows per N (loop over N as in `run_bridge_test.sh`) | `--windows 60 --log-gc` + `--no-bridge-metrics` / `--metrics-interval 1e9` / `--metrics-interval 1e9 --gc-freeze` | `new_bridge_normal_scan`, `new_bridge_nometrics_scan`, `new_bridge_gcfreeze_scan` | `plot_lateness_evidence.py`, `plot_ram_old_vs_new.py` |
+| Three metrics modes, 25 min each | `--windows 300 --log-gc` + `--no-bridge-metrics` / `--metrics-interval 5` / `--metrics-interval 1e9` | `new_bridge_modes_25min/mode{1,2,3}` | `plot_lateness_evidence.py` |
+| GC cost over time | `--windows 120 --metrics-interval 1e9 --log-gc --gc-probe 0,6,24,60,120` (N = 1000 and 510) | `new_bridge_gc_probe` | table: `column -s, -t results/new_bridge_gc_probe/gc_probe_N1000.csv` |
+| Start burst, 2.5 h and 10 h | `--windows 1800` (or `7200`) `--metrics-interval 1e9 --gc-freeze --log-gc --log-polls` | `new_bridge_bunching_long`, `new_bridge_bunching_10h` | `plot_bunching_long.py`, `plot_bunching_long_simple.py`, `plot_wrap_explained.py`, `plot_request_types.py` |
+| Staggered start, 1 h | as above, `--windows 720 --stagger` | `new_bridge_stagger_1h` | `plot_stagger_comparison.py`, `plot_stagger_cpu.py` |
+| Staggered start + fixed timetable, 1 h | as above, `--windows 720 --stagger --fixed-schedule` | `new_bridge_fixed_stagger_1h` | `plot_bunching_long.py`, `plot_wrap_explained.py` |
+
+Offline tests (no emulators, no OPC UA port 4841):
+
+```bash
+# Full-GC cost in a bridge that never polls (port 48555); --n = device counts to build
+~/DSCS/dscs-env/bin/python new_bridge/gc_idle_test.py --config-dir results/new_bridge_gc_probe --n 1000 510
+# Same work done in one go vs in small pieces with pauses (CPU power saving)
+python3 new_bridge/cpu_idle_benchmark.py --cpu 2 --pieces 2000 --pause-ms 5
+```
+
+## 8. Plot scripts
+
+Run with `~/DSCS/opcua-env/bin/python new_bridge/<script>`. Most take `--data-dir results/<folder>`
+and write to `figures/<folder>/`; the slides of the lateness study go to
+`figures/lateness_investigation/`. Each script's docstring says what it shows and needs.
+
+| Topic | Scripts |
+|---|---|
+| Scaling series (section 4) and old vs new | `plot_new_bridge_results.py`, `plot_cpu_normalised.py`, `plot_ram_old_vs_new.py`, `plot_publish_per_write.py`, `plot_publish_total.py`, `plot_writes_per_device.py` |
+| Lateness, metrics snapshot, GC | `plot_metrics_scheme.py`, `plot_metrics_scheme_simple.py`, `plot_lateness_evidence.py`, `plot_lateness_looplag.py`, `plot_gc_slide.py` |
+| Start burst (bunching) | `plot_poll_profile.py`, `plot_bunching.py`, `plot_bunching_simple.py`, `plot_bunching_long.py`, `plot_bunching_long_simple.py`, `plot_bunching_schematic.py` |
+| Staggered start and CPU clock | `plot_stagger_scheme.py`, `plot_stagger_comparison.py`, `plot_stagger_cpu.py`, `plot_cpu_idle_benchmark.py` |
+| Start-time drift and lost polls | `plot_wrap_explained.py` (7a–7d, 8) |
+| WIB request times | `plot_request_types.py` |
+
+## 9. Main findings so far
+
+- **Metrics snapshot:** with `--metrics` on, each 5 s snapshot sorts the timing buffers of every
+  device inside the event loop. This freezes the bridge for ~0.1 ms per device; at N = 1000 the
+  loop lag grows to ~80 ms. Without the snapshot it stays at ~5 ms.
+- **Garbage collection:** a full collection walks ~3 M objects at N = 1000 and blocks the bridge
+  for ~650 ms, about once a minute. `gc.freeze()` after start-up cuts this to ~15 ms.
+- **Start burst:** all devices start at the same moment, so they queue for the 32 read slots
+  (~650 ms until all are read at N = 1000). The burst spreads by itself: the queue is gone after
+  ~19 min, but the starts never become even. `--stagger` removes the queue from the first cycle.
+- **Start-time drift:** each poll starts ~1 ms late and never early (asyncio rounds sleeps up to
+  whole ms, plus wake-up time and other work in the loop), and the bridge counts the next 5 s from
+  the actual start. The delay accumulates: start times drift through the 5 s period ("wrap") and
+  ~0.02 % of the expected polls are lost. `--fixed-schedule` removes the drift.
+- **CPU with a staggered start:** higher CPU % for the same work. The hosts use the `powersave`
+  governor; spread-out work runs at a lower clock (`cpu_idle_benchmark.py`).
+- **Device read:** ~10 ms = four ZMQ round trips of ~2 ms (~1.2 ms of each is the network) plus
+  ~2 ms bridge overhead. Rare 0.2–1.4 s stalls (0.06 % of polls) come from the emulator hosts
+  (jobs at the start of a minute; ~220 ms delays every 5 min), not from the bridge.
 
 ## What changed compared with the old diagnostic
 
