@@ -10,6 +10,18 @@ from outside:
     total/lateness timings and its error.
   * BoardClient.exchange is wrapped: every ZMQ request-reply round trip is
     timed and its payload size counted. This matches the old "request".
+    With --log-polls each poll row also gets the round trip of each of the
+    four WIB requests (req_sensors_ms, req_femb_ms, req_timing_ms, req_version_ms).
+  * --stagger only: Bridge._poll is wrapped so that device i waits i/N of a
+    period before its first poll (starts spread evenly instead of one burst).
+  * --fixed-schedule only: the sleep at the end of each poll (bridge.py:276,
+    period - elapsed, measured from the actual start) is replaced by a sleep until
+    a fixed timetable: planned start + k * period. A late wake-up is then made up
+    by a shorter next sleep, so the start times do not drift. If a poll overruns
+    its slot, the timetable restarts from now (no catch-up burst). bridge.py is not
+    changed: the bridge module gets an asyncio stand-in whose sleep() does this
+    for the poll tasks only. The bridge's own lateness metric (gap - period,
+    clipped at 0) then no longer measures drift; use start_unix_s in polls_N<N>.csv.
 
 The new bridge has no global polling cycle; each device has its own task and
 period. A row in bridge_N<N>.csv therefore describes one fixed time WINDOW
@@ -25,6 +37,8 @@ Outputs in --output-dir (never overwritten):
 
 import argparse
 import asyncio
+import contextvars
+import types
 import csv
 import gc
 import json
@@ -44,7 +58,7 @@ import yaml
 from google.protobuf.message import DecodeError
 
 from dune_dscs import bridge as bridge_module
-from dune_dscs.bridge_clients import BoardClient
+from dune_dscs.bridge_clients import WIB_READS, BoardClient, wib
 from dune_dscs.metrics import ProcessSampler
 
 HERE = Path(__file__).resolve().parent
@@ -76,8 +90,21 @@ COLUMNS = [
     # Python garbage collection (only with --log-gc; empty otherwise).
     "gc_collections", "gc_total_ms", "gc_gen2_count", "gc_gen2_max_ms",
 ]
+# One device read = these ZMQ requests, sent one after the other; query_ms is their sum plus parsing.
+REQUEST_GROUPS = list(WIB_READS)  # sensors, femb, timing, version
+
+
+def _wib_payload(request_type):
+    command = wib.Command()
+    command.cmd.Pack(request_type())
+    return command.SerializeToString()
+
+
+# The request bytes are fixed per type (empty request messages), so a dict lookup names each round trip.
+PAYLOAD_GROUP = {_wib_payload(request_type): group for group, (request_type, _) in WIB_READS.items()}
 POLL_COLUMNS = ["window", "device", "device_id", "cycle", "start_unix_s", "start_phase_s",
-                "lateness_ms", "queue_ms", "query_ms", "publish_ms", "total_ms", "error"]
+                "lateness_ms", "queue_ms", "query_ms", "publish_ms", "total_ms", "error",
+                *(f"req_{group}_ms" for group in REQUEST_GROUPS)]
 GC_COLUMNS = ["time_utc", "window", "generation", "duration_ms", "collected", "uncollectable"]
 
 
@@ -195,6 +222,11 @@ def instrument(bridge, recorder):
 
     def record(device, timings, error):
         original_record(device, timings, error)
+        client = bridge.clients.get(device.id)
+        requests = getattr(client, "diag_request_ms", None)
+        if requests:  # this poll's round trips per request type (set by the exchange wrapper below)
+            timings = dict(timings, **{f"req_{group}_ms": ms for group, ms in requests.items()})
+            client.diag_request_ms = {}
         recorder.poll(device, timings, error)
 
     bridge.metrics.record = record  # Instance attribute; Bridge._poll calls self.metrics.record.
@@ -205,11 +237,60 @@ def instrument(bridge, recorder):
         recorder.tx += len(payload)
         started = time.perf_counter()
         reply = await original_exchange(self, payload)
-        recorder.requests_ms.append((time.perf_counter() - started) * 1000)
+        ms = (time.perf_counter() - started) * 1000
+        recorder.requests_ms.append(ms)
+        group = PAYLOAD_GROUP.get(payload)
+        if group is not None:
+            if not hasattr(self, "diag_request_ms"):
+                self.diag_request_ms = {}
+            self.diag_request_ms[group] = ms
         recorder.rx += len(reply)
         return reply
 
     BoardClient.exchange = exchange
+
+
+def stagger(bridge, period):
+    """Spread the first polls evenly over one period: device i (config order) sleeps i/N * period
+    before entering the unchanged Bridge._poll loop. Consecutive devices sit on different hosts."""
+    offsets = {d.id: i * period / len(bridge.config.devices) for i, d in enumerate(bridge.config.devices)}
+    original = bridge._poll
+
+    async def staggered(device, limiter):
+        await asyncio.sleep(offsets[device.id])
+        await original(device, limiter)
+    bridge._poll = staggered  # Instance attribute; Bridge.start creates the tasks with self._poll.
+
+
+_schedule = contextvars.ContextVar("fixed_schedule", default=None)
+
+
+def fixed_schedule(bridge, period):
+    """Poll tasks sleep until planned start + k * period instead of period - elapsed after the actual start."""
+    real_sleep = asyncio.sleep
+
+    async def sleep(delay, result=None):
+        slot = _schedule.get()
+        if slot is None or delay <= 0:  # not a poll task, or the asyncio.sleep(0) yield inside the publish loop
+            return await real_sleep(delay, result)
+        now = asyncio.get_running_loop().time()
+        if slot["next"] is None:
+            slot["next"] = now + delay  # = actual first start + period: the timetable starts here
+        else:
+            slot["next"] += period
+            if slot["next"] < now:  # overran the slot: skip it instead of polling in a burst
+                slot["next"] = now
+        return await real_sleep(max(0.0, slot["next"] - now), result)
+
+    proxy = types.SimpleNamespace(**{k: getattr(asyncio, k) for k in dir(asyncio) if not k.startswith("__")})
+    proxy.sleep = sleep
+    bridge_module.asyncio = proxy  # only the bridge module sees the stand-in
+    original = bridge._poll
+
+    async def scheduled(device, limiter):
+        _schedule.set({"next": None})  # one timetable per poll task (each task has its own context)
+        await original(device, limiter)
+    bridge._poll = scheduled
 
 
 def make_row(number, window_number, window_s, sample, window, ages, period, variables):
@@ -297,6 +378,28 @@ class GcTimer:
 
 gc_timer = None  # the installed GcTimer, if --log-gc
 
+GC_PROBE_COLUMNS = ["time_utc", "window", "seconds_since_start", "tracked_objects", "frozen_objects",
+                    "first_ms", "first_collected", "second_ms"]
+
+
+def gc_probe(seconds_since_start, window_number):
+    """Force two full collections and time them (--gc-probe). The first one also clears any
+    garbage, so the second one is the pure cost of walking the objects. Blocks the event loop."""
+    timer_installed = gc_timer is not None and gc_timer in gc.callbacks
+    if timer_installed:  # keep the forced collections out of gc_N<N>.csv
+        gc.callbacks.remove(gc_timer)
+    try:
+        objects = gc.get_objects(); tracked = len(objects); del objects
+        a = time.perf_counter(); collected = gc.collect(); first = (time.perf_counter() - a) * 1000
+        a = time.perf_counter(); gc.collect(); second = (time.perf_counter() - a) * 1000
+    finally:
+        if timer_installed:
+            gc.callbacks.append(gc_timer)
+    print(f"gc probe after window {window_number} ({seconds_since_start:.0f} s): {tracked} objects, "
+          f"full gc {first:.0f} ms (collected {collected}), again {second:.0f} ms", flush=True)
+    return [datetime.now(timezone.utc).isoformat(), window_number, round(seconds_since_start, 1), tracked,
+            gc.get_freeze_count(), round(first, 3), collected, round(second, 3)]
+
 
 async def lag_loop(recorder):
     loop = asyncio.get_running_loop()
@@ -318,6 +421,10 @@ async def run(args, config, config_path, period, csv_path, settings_path, settin
         bridge.metrics = NoBridgeMetrics()
     recorder = Recorder([d.id for d in config.devices], loop)
     instrument(bridge, recorder)
+    if args.stagger:
+        stagger(bridge, period)
+    if args.fixed_schedule:
+        fixed_schedule(bridge, period)
     sampler = ProcessSampler(os.getpid())
     variables = sum(len(d.variables) for d in config.devices)
     window_s = args.window if args.window is not None else period
@@ -331,6 +438,17 @@ async def run(args, config, config_path, period, csv_path, settings_path, settin
         gc_file = open(args.output_dir / f"gc_N{args.devices}.csv", "x", newline="")
         gc_writer = csv.writer(gc_file)
         gc_writer.writerow(GC_COLUMNS)
+
+    probe_file = probe_writer = None
+    if args.gc_probe:
+        probe_file = open(args.output_dir / f"gc_probe_N{args.devices}.csv", "x", newline="")
+        probe_writer = csv.writer(probe_file)
+        probe_writer.writerow(GC_PROBE_COLUMNS)
+
+    def probe(window_number):
+        if probe_writer is not None and window_number in args.gc_probe:
+            probe_writer.writerow(gc_probe(loop.time() - bridge_started, window_number))
+            probe_file.flush()
 
     poll_file = poll_writer = None
     if args.log_polls:
@@ -352,7 +470,9 @@ async def run(args, config, config_path, period, csv_path, settings_path, settin
                 round((start - measure_start) % period, 6),
                 *(round(timings[k], 3) for k in ("start_lateness_ms", "queue_ms", "query_ms", "publish_ms",
                                                    "total_ms")),
-                "" if error is None else type(error).__name__])
+                "" if error is None else type(error).__name__,
+                *("" if timings.get(f"req_{g}_ms") is None else round(timings[f"req_{g}_ms"], 3)
+                  for g in REQUEST_GROUPS)])
         poll_file.flush()
 
     def write_gc(window_number, events):
@@ -379,6 +499,8 @@ async def run(args, config, config_path, period, csv_path, settings_path, settin
         stream.flush()
         try:
             await bridge.start()
+            bridge_started = loop.time()
+            probe(0)  # window 0 = right after start-up, before any device is read
             if args.gc_freeze:
                 # Same as one gc.freeze() call at the end of Bridge.start(): the address space and
                 # clients built at start-up are moved to the permanent generation, so later full
@@ -419,6 +541,7 @@ async def run(args, config, config_path, period, csv_path, settings_path, settin
                                recorder.value_ages(), period, variables)
                 write_gc(number, window[-1])
                 write_polls(number, window[0])
+                probe(number)  # after window `number`; its pause shows up in window number + 1
                 previous = now
                 writer.writerow(row)
                 stream.flush()
@@ -441,6 +564,8 @@ async def run(args, config, config_path, period, csv_path, settings_path, settin
                 gc_file.close()
             if poll_file is not None:
                 poll_file.close()
+            if probe_file is not None:
+                probe_file.close()
             settings.update(finished_utc=datetime.now(timezone.utc).isoformat(), windows_written=written,
                             interrupted=stop.is_set())
             settings_path.write_text(json.dumps(settings, indent=2) + "\n")
@@ -467,12 +592,22 @@ def parse_arguments():
     parser.add_argument("--metrics-interval", type=float, default=5, help="bridge JSON snapshot period")
     parser.add_argument("--no-bridge-metrics", action="store_true",
                         help="normal use: start the bridge without its own metrics (no buffers, probe, snapshot)")
+    parser.add_argument("--gc-probe", type=lambda t: {int(x) for x in t.split(",")}, default=set(),
+                        metavar="W,W,...",
+                        help="force and time full GCs at these windows (0 = right after start-up, before any "
+                             "device is read; k = after window k) into gc_probe_N<N>.csv, e.g. 0,12,36,60. "
+                             "Each probe blocks the bridge for about 2 full GCs")
     parser.add_argument("--log-gc", action="store_true",
                         help="time every garbage collection: gc_* CSV columns + gc_N<N>.csv (full collections)")
     parser.add_argument("--log-polls", action="store_true",
                         help="write every measured poll to polls_N<N>.csv (device, cycle, lateness, timings)")
     parser.add_argument("--gc-freeze", action="store_true",
                         help="call gc.freeze() right after the bridge has started (test for GC pauses)")
+    parser.add_argument("--stagger", action="store_true",
+                        help="spread the first polls evenly over one period (device i starts after i/N of a period)")
+    parser.add_argument("--fixed-schedule", action="store_true",
+                        help="poll on a fixed timetable (planned start + k * period) instead of period - elapsed "
+                             "after the actual start, so start times do not drift")
     parser.add_argument("--require-all", action="store_true",
                         help="abort after warm-up if any emulator never answered")
     args = parser.parse_args()
@@ -539,7 +674,7 @@ def main():
         "warmup_s": args.warmup, "windows_requested": args.windows,
         "metrics_interval_s": None if args.no_bridge_metrics else args.metrics_interval,
         "bridge_metrics": not args.no_bridge_metrics,
-        "log_gc": args.log_gc, "gc_freeze": args.gc_freeze, "log_polls": args.log_polls,
+        "log_gc": args.log_gc, "gc_freeze": args.gc_freeze, "gc_probe": sorted(args.gc_probe), "log_polls": args.log_polls, "stagger": args.stagger, "fixed_schedule": args.fixed_schedule,
         "open_file_limit": {"soft": file_limit[0], "hard": file_limit[1]},
         "csv_notes": {
             "window": "fixed time window; replaces the old polling cycle",
