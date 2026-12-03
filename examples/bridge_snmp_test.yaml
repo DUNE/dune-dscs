@@ -1,0 +1,16 @@
+# Bridge config for the standalone SNMP emulator in archive/snmp/.
+# Start the emulator first, serving the same OIDs and community:
+#   uv run python archive/snmp/snmp_emulator.py --port 16123 --community public \
+#     --oids "sys_uptime=1.3.6.1.2.1.1.3.0,if_in_octets_1=1.3.6.1.2.1.2.2.1.10.1"
+# The emulator returns a random integer 1-100 for every OID, so use integer types here.
+endpoint: opc.tcp://0.0.0.0:4840/freeopcua/server/
+timeout: 2
+concurrency: 32
+devices:
+  - id: pdu-001
+    kind: pdu
+    endpoint: udp://127.0.0.1:16123
+    community: public
+    variables:
+      SysUptime: {source: 1.3.6.1.2.1.1.3.0, type: Int32}
+      IfInOctets1: {source: 1.3.6.1.2.1.2.2.1.10.1, type: Int32}
