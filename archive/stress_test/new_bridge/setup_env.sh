@@ -10,6 +10,7 @@
 #     bridge_diag --devices N ...               bridge_diagnostic.py
 #     run_full                                  run_bridge_test.sh (pass env vars as usual)
 #     plot_results [options]                    plot script, with ~/DSCS/opcua-env
+#     make_figures [ids|topic|all] [options]    figures and slides (make_figures.py), with ~/DSCS/opcua-env
 #     stress_port [PORT]                        show or change the bridge's OPC UA port
 #
 # The bridge serves OPC UA on port 4841 (STRESS_ENDPOINT), not on the usual 4840,
@@ -74,7 +75,8 @@ check_fleet()  { python "$STRESS_NEW_BRIDGE/check_fleet.py" "$@"; }
 bridge_diag()  { python "$STRESS_NEW_BRIDGE/bridge_diagnostic.py" "$@"; }
 run_full()     { "$STRESS_NEW_BRIDGE/run_bridge_test.sh" "$@"; }
 plot_results() { "$PLOT_ENV/bin/python" "$STRESS_NEW_BRIDGE/plot_new_bridge_results.py" "$@"; }
+make_figures() { "$PLOT_ENV/bin/python" "$STRESS_NEW_BRIDGE/make_figures.py" "$@"; }
 
 echo "$(hostname -s): dscs-env active, in $PWD"
 _stress_port_check
-echo "Commands: fleet_start fleet_stop fleet_status check_fleet bridge_diag run_full plot_results stress_port"
+echo "Commands: fleet_start fleet_stop fleet_status check_fleet bridge_diag run_full plot_results make_figures stress_port"

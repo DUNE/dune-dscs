@@ -29,9 +29,10 @@ Don't switch branches while emulators or the bridge are running.
 | `check_fleet.py` | Checks from the bridge host that all 1000 emulators answer |
 | `bridge_diagnostic.py` | Runs the bridge for one N and writes `bridge_N<N>.csv` |
 | `run_bridge_test.sh` | Runs the series N = 10, 110, … 1000 |
-| `plot_new_bridge_results.py` | Plots (adapted from `plotting/plot_bridge_results.py`) |
-| `gc_idle_test.py`, `cpu_idle_benchmark.py` | Small offline tests (sections 7 and 8) |
-| `plot_*.py` (others) | Figures and slides of the follow-up studies (section 8) |
+| `plot_new_bridge_results.py` | Report of a scan vs N (adapted from the old `plotting/plot_bridge_results.py` on `mainz-stress-test`), section 4 |
+| `make_figures.py` | All other figures and slides, by figure id (section 8) |
+| `plotting/` | The figure code used by `make_figures.py`, one module per topic (section 8) |
+| `gc_idle_test.py`, `cpu_idle_benchmark.py` | Small offline tests (section 7) |
 
 ## Short commands (setup_env.sh)
 
@@ -52,6 +53,7 @@ It leaves any active venv (for example `opcua-env`), activates `~/DSCS/dscs-env`
 | `bridge_diag --devices N ...` | `python new_bridge/bridge_diagnostic.py --devices N ...` |
 | `run_full` | `new_bridge/run_bridge_test.sh` (env vars such as `RESULTS_DIR=...` still work) |
 | `plot_results ...` | `~/DSCS/opcua-env/bin/python new_bridge/plot_new_bridge_results.py ...` |
+| `make_figures ...` | `~/DSCS/opcua-env/bin/python new_bridge/make_figures.py ...` |
 | `stress_port [PORT]` | Show the OPC UA port and whether it is free; with `PORT`, change it |
 
 After sourcing, plain `python` is the `dscs-env` one. The script also prints the OPC UA
@@ -339,14 +341,14 @@ All at N = 1000 unless noted, on the bridge host, inside `screen`, from
 `~/dune-dscs/archive/stress_test` (prefix: `~/DSCS/dscs-env/bin/python -u new_bridge/bridge_diagnostic.py
 --devices 1000 --warmup 30 --require-all`). Results go to `results/<folder>`.
 
-| Experiment | Options | Folder | Plot with |
+| Experiment | Options | Folder | Figures (`make_figures.py`, section 8) |
 |---|---|---|---|
-| Metrics modes and `gc.freeze()` vs N, 60 windows per N (loop over N as in `run_bridge_test.sh`) | `--windows 60 --log-gc` + `--no-bridge-metrics` / `--metrics-interval 1e9` / `--metrics-interval 1e9 --gc-freeze` | `new_bridge_normal_scan`, `new_bridge_nometrics_scan`, `new_bridge_gcfreeze_scan` | `plot_lateness_evidence.py`, `plot_ram_old_vs_new.py` |
-| Three metrics modes, 25 min each | `--windows 300 --log-gc` + `--no-bridge-metrics` / `--metrics-interval 5` / `--metrics-interval 1e9` | `new_bridge_modes_25min/mode{1,2,3}` | `plot_lateness_evidence.py` |
+| Metrics modes and `gc.freeze()` vs N, 60 windows per N (loop over N as in `run_bridge_test.sh`) | `--windows 60 --log-gc` + `--no-bridge-metrics` / `--metrics-interval 1e9` / `--metrics-interval 1e9 --gc-freeze` | `new_bridge_normal_scan`, `new_bridge_nometrics_scan`, `new_bridge_gcfreeze_scan` | `1`, `3`, `5`, `ram`, `cpu` |
+| Three metrics modes, 25 min each | `--windows 300 --log-gc` + `--no-bridge-metrics` / `--metrics-interval 5` / `--metrics-interval 1e9` | `new_bridge_modes_25min/mode{1,2,3}` | `1` |
 | GC cost over time | `--windows 120 --metrics-interval 1e9 --log-gc --gc-probe 0,6,24,60,120` (N = 1000 and 510) | `new_bridge_gc_probe` | table: `column -s, -t results/new_bridge_gc_probe/gc_probe_N1000.csv` |
-| Start burst, 2.5 h and 10 h | `--windows 1800` (or `7200`) `--metrics-interval 1e9 --gc-freeze --log-gc --log-polls` | `new_bridge_bunching_long`, `new_bridge_bunching_10h` | `plot_bunching_long.py`, `plot_bunching_long_simple.py`, `plot_wrap_explained.py`, `plot_request_types.py` |
-| Staggered start, 1 h | as above, `--windows 720 --stagger` | `new_bridge_stagger_1h` | `plot_stagger_comparison.py`, `plot_stagger_cpu.py` |
-| Staggered start + fixed timetable, 1 h | as above, `--windows 720 --stagger --fixed-schedule` | `new_bridge_fixed_stagger_1h` | `plot_bunching_long.py`, `plot_wrap_explained.py` |
+| Start burst, 2.5 h and 10 h | `--windows 1800` (or `7200`) `--metrics-interval 1e9 --gc-freeze --log-gc --log-polls` | `new_bridge_bunching_long`, `new_bridge_bunching_10h` | `bunching-long`, `bunching-slide`, `schematic`, `7`, `8`, `requests`, `10` |
+| Staggered start, 1 h | as above, `--windows 720 --stagger` | `new_bridge_stagger_1h` | `10`, `10f` |
+| Staggered start + fixed timetable, 1 h | as above, `--windows 720 --stagger --fixed-schedule` | `new_bridge_fixed_stagger_1h` | `10`, `10f` |
 
 Offline tests (no emulators, no OPC UA port 4841):
 
@@ -357,20 +359,59 @@ Offline tests (no emulators, no OPC UA port 4841):
 python3 new_bridge/cpu_idle_benchmark.py --cpu 2 --pieces 2000 --pause-ms 5
 ```
 
-## 8. Plot scripts
+## 8. Figures and slides (make_figures.py)
 
-Run with `~/DSCS/opcua-env/bin/python new_bridge/<script>`. Most take `--data-dir results/<folder>`
-and write to `figures/<folder>/`; the slides of the lateness study go to
-`figures/lateness_investigation/`. Each script's docstring says what it shows and needs.
+`plot_new_bridge_results.py` (section 4) makes the full report of one scan. Every other figure
+comes from one command, `make_figures.py`, with the plotting environment, from
+`~/dune-dscs/archive/stress_test` (after `source new_bridge/setup_env.sh` just type `make_figures`):
 
-| Topic | Scripts |
-|---|---|
-| Scaling series (section 4) and old vs new | `plot_new_bridge_results.py`, `plot_cpu_normalised.py`, `plot_ram_old_vs_new.py`, `plot_publish_per_write.py`, `plot_publish_total.py`, `plot_writes_per_device.py` |
-| Lateness, metrics snapshot, GC | `plot_metrics_scheme.py`, `plot_metrics_scheme_simple.py`, `plot_lateness_evidence.py`, `plot_lateness_looplag.py`, `plot_gc_slide.py` |
-| Start burst (bunching) | `plot_poll_profile.py`, `plot_bunching.py`, `plot_bunching_simple.py`, `plot_bunching_long.py`, `plot_bunching_long_simple.py`, `plot_bunching_schematic.py` |
-| Staggered start and CPU clock | `plot_stagger_scheme.py`, `plot_stagger_comparison.py`, `plot_stagger_cpu.py`, `plot_cpu_idle_benchmark.py` |
-| Start-time drift and lost polls | `plot_wrap_explained.py` (7a–7d, 8) |
-| WIB request times | `plot_request_types.py` |
+```bash
+P=~/DSCS/opcua-env/bin/python
+$P new_bridge/make_figures.py --list            # every figure: id, output file, what it shows, default run
+$P new_bridge/make_figures.py 10f 8             # one or more figures, by id
+$P new_bridge/make_figures.py stagger           # all figures of a topic
+$P new_bridge/make_figures.py all               # everything (about 1 min)
+# figures of one run: --data picks another run (folder name in results/ or a path)
+$P new_bridge/make_figures.py bunching-slide 7 --data new_bridge_bunching_10h
+$P new_bridge/make_figures.py poll-profile --data new_bridge_stagger_1h --device 1 500 1000
+```
+
+Each figure prints the file it wrote and a few key numbers. Re-running overwrites the file.
+
+| Topic | Id | Output | Shows |
+|---|---|---|---|
+| `scaling` → `figures/new_bridge_scaling/` | `cpu` | `cpu_normalised_vs_N.png` | CPU per device read and per variable vs N, old vs new bridge |
+| | `ram` | `slides/ram_old_vs_new_metrics_off.png` | RAM vs N, old vs new (metrics on/off), RAM per device |
+| | `publish-per-write` | `publish_per_write_vs_N.png` | OPC UA publish time per write vs N, old vs new |
+| | `publish-total` | `publish_total_vs_N.png` | Total publish time per window vs N, with model |
+| | `writes` | `writes_per_device.png` | Scheme: the 18 OPC UA writes per device and poll |
+| | `lateness-vs-n` | `lateness_and_loop_lag_vs_N.png` | Lateness and loop lag vs N (`--data`, default `new_bridge_scaling`) |
+| | `requests` | `request_types.png` | Device read split into the four WIB requests (`--data`, default 10 h run) |
+| `lateness` → `figures/lateness_investigation/` | `0` | `0_metrics_scheme_simple.png` | Scheme: bridge snapshot vs our diagnostic, the three modes |
+| | `1` | `1_metrics_evidence.png` | Loop lag in modes 1/2/3: vs N, and N = 1000 over 25 min |
+| | `2` | `2a_symptoms.png`, `2_gc_timeline.png` | The ~1/min stalls, then the same with every full GC marked |
+| | `3` | `3_gc_cost_and_freeze.png` | Full-GC pause vs N and lateness, without/with `gc.freeze()` |
+| | `4` | `4_gc_explained.png` | Text slide: garbage collection and the fix |
+| `bunching` | `5` | `lateness_investigation/5_bunching_evidence_simple.png` | Start burst at N = 1000: queue model, vs N, per cycle |
+| | `bunching-long` | `bunching_over_time_N<N>.png` + `.csv` | Diagnostic of a long run: width, queue, peak load, heat map |
+| | `bunching-slide` | `1_wait.png`, `2_spread.png`, `bunching_slide.png` | Slides of a long run (DUNE style): queue empties, burst widens |
+| | `schematic` | `schematic_queue.png`, `schematic_clock.png` | Why a queue forms (simulation); the 5 s period as a clock |
+| | `poll-profile` | `lateness_heatmap_N<N>.png`, … | Any `--log-polls` run: lateness per device and cycle, start times |
+| `stagger` | `6` | `lateness_investigation/6_stagger_scheme.png` | Scheme: bunched vs staggered start |
+| | `6c` | `lateness_investigation/6c_cpu_idle_benchmark.png` | CPU benchmark: same work at 4.4 GHz vs 1.06 GHz (powersave) |
+| | `10` | `three_cases/10a`–`10e` | Bunched vs staggered vs staggered + fixed timetable, first hour (`--minutes`) |
+| | `10f` | `three_cases/10f_cpu.png` | Why the CPU differs between the three cases (clock speed) |
+| `drift` | `7` | `7a`–`7d` | Start-time drift: delay, wrap, groups leaving the crowd, missed polls (`--data`, default 10 h run) |
+| | `8` | `8_wrap_and_lost.png` | Main slide: start time wraps around, 0.02 % of polls lost |
+
+Figures with a `--data` default show one run and write to `figures/<run folder>/`; the others
+always read the same fixed runs (named in `--list`) and write to the folder shown.
+
+To change a figure, edit its function in `plotting/<topic>.py` (`scaling`, `lateness`,
+`bunching`, `stagger`, `drift`; the function name is in `make_figures.py`). Shared colours,
+plot styles and data loading are in `plotting/common.py`. To add a figure, write a function
+`name(data)` that returns the saved path(s), wrap it in `@style(...)`, and add one line to the
+`FIGURES` table in `make_figures.py`.
 
 ## 9. Main findings so far
 
