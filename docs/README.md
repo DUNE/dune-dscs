@@ -2,6 +2,7 @@
 
 Run the [PDU, DAPHNE and WIB emulators](emulator.md) with the existing Python environment.
 Use the [OPC UA bridge](bridge.md) for one technology or a mixed fleet.
+For a step-by-step guide to reading devices through the bridge and writing WIB FEMB power from Ignition, see [bridge read and write](bridge-read-write.md).
 
 The dune-dscs repository is the top-level repository for the Detector Slow Controls System.
 Initially, it will contain code for bridges and emulators, but these may be refactored into other repositories in the future.
