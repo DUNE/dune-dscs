@@ -145,7 +145,8 @@ class Bridge:
         self.config = config
         self.server = Server()
         self.clients, self.nodes = {}, {}
-        self.writable = {}  # NodeId -> (device, variable) for values Ignition may write.
+        self.writable = {}  # NodeId -> (device, name, variable) for values Ignition may write.
+        self.readback = {}  # Device id -> (values, status, source time) from its latest poll.
         self.tasks = []
         self.context = None
         self.snmp = None
@@ -190,7 +191,7 @@ class Bridge:
                                             "Unit", variable.unit)
                     if variable.writable:
                         await node.set_writable()
-                        self.writable[node.nodeid] = (device, variable)
+                        self.writable[node.nodeid] = (device, name, variable)
                     await node.write_value(ua.DataValue(
                         ua.Variant(initial, TYPES[variable.type]),
                         StatusCode=ua.StatusCode(ua.StatusCodes.BadWaitingForInitialData)))
@@ -228,25 +229,34 @@ class Bridge:
         await self.server.stop()
         self.nodes.clear()
         self.writable.clear()
+        self.readback.clear()
         self._started = False
 
     async def _on_write(self, event, _dispatcher):
-        """Forward an accepted OPC UA write to the device. The node holds the requested value
-        until the next poll publishes the device's readback; a failed command reports Bad."""
+        """Forward an accepted OPC UA write to the device. A write to an unavailable device is
+        refused without contacting it; a failed write reports Bad and restores the readback."""
         if not event.is_external:
             return  # The bridge publishing its own readings.
         for index, item in enumerate(event.request_params.NodesToWrite):
             target = self.writable.get(item.NodeId)
             if target is None or item.AttributeId != ua.AttributeIds.Value or not event.response_params[index].is_good():
                 continue
-            device, variable = target
+            device, name, variable = target
             value = item.Value.Value.Value
             try:
+                if device.id not in self.readback or self.readback[device.id][1] != ua.StatusCodes.Good:
+                    raise ConnectionError("device unavailable")
                 await asyncio.wait_for(self.clients[device.id].write(variable.source, value), self.config.timeout)
                 LOG.info("%s: wrote %s = %s", device.id, variable.source, value)
             except Exception as exc:  # noqa: BLE001 - report the failure to the writing client.
-                LOG.warning("%s: write %s = %s failed: %s", device.id, variable.source, value, exc)
+                LOG.warning("%s: write %s = %s failed: %s: %s", device.id, variable.source, value, type(exc).__name__, exc)
                 event.response_params[index] = ua.StatusCode(ua.StatusCodes.BadNoCommunication)
+                if device.id in self.readback:
+                    # The node already holds the requested value; show the device's state again.
+                    values, code, last_success = self.readback[device.id]
+                    await self.nodes[device.id][name].write_value(ua.DataValue(
+                        ua.Variant(values[name], TYPES[variable.type]),
+                        StatusCode=ua.StatusCode(code), SourceTimestamp=last_success))
 
     async def _poll(self, device, limiter):
         nodes = self.nodes[device.id]
@@ -291,6 +301,7 @@ class Bridge:
                     StatusCode=ua.StatusCode(code), SourceTimestamp=last_success))
                 if index % 100 == 99:
                     await asyncio.sleep(0)  # Large PDU maps must leave time for other devices.
+            self.readback[device.id] = values, code, last_success
             await nodes["Available"].write_value(available)
             await nodes["LastError"].write_value(error)
             if available:

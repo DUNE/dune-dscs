@@ -182,13 +182,36 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
     async def test_failed_femb_write_reports_bad_status(self):
         self.config.devices[0].variables['Femb0On'].writable = True
         await self.start_bridge()
-        self.tasks[0].cancel()
-        await asyncio.gather(self.tasks[0], return_exceptions=True)
-        with self.assertRaises(ua.UaStatusCodeError) as error:
+        # The WIB is still available, but this write times out.
+        with (patch.object(self.bridge.clients['wib-1'], 'write', side_effect=TimeoutError()),
+              self.assertRaises(ua.UaStatusCodeError) as error,
+              self.assertLogs('dune_dscs.bridge', 'WARNING') as log):
             await self.node('wib-1', 'Femb0On').write_value(True)
         self.assertEqual(error.exception.code, ua.StatusCodes.BadNoCommunication)
+        self.assertIn('failed: TimeoutError', log.output[0])
+        # The node shows the WIB's last readback again, not the requested value.
+        self.assertIs(await self.node('wib-1', 'Femb0On').read_value(), False)
         for task in self.bridge.tasks:
             self.assertFalse(task.done())
+
+    async def test_femb_write_to_unavailable_wib_is_refused(self):
+        self.config.devices[0].variables['Femb0On'].writable = True
+        await self.start_bridge()
+        self.tasks[0].cancel()
+        await asyncio.gather(self.tasks[0], return_exceptions=True)
+
+        async def offline():
+            return not await self.node('wib-1', 'Available').read_value()
+        await eventually(offline)
+        with (patch.object(self.bridge.clients['wib-1'], 'write') as write,
+              self.assertRaises(ua.UaStatusCodeError) as error,
+              self.assertLogs('dune_dscs.bridge', 'WARNING') as log):
+            await self.node('wib-1', 'Femb0On').write_value(True)
+        write.assert_not_called()  # Refused without contacting the WIB.
+        self.assertEqual(error.exception.code, ua.StatusCodes.BadNoCommunication)
+        self.assertIn('device unavailable', log.output[0])
+        restored = await self.node('wib-1', 'Femb0On').read_data_value(raise_on_bad_status=False)
+        self.assertEqual(restored.StatusCode.value, ua.StatusCodes.BadNoCommunication)
 
     async def test_device_loss_preserves_sample_time_and_recovers(self):
         await self.start_bridge()
