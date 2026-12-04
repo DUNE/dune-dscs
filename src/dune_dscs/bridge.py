@@ -14,6 +14,7 @@ from urllib.parse import urlsplit
 import yaml
 import zmq.asyncio
 from asyncua import Server, ua
+from asyncua.common.callback import CallbackType
 from google.protobuf.message import DecodeError
 from pysnmp.hlapi.v3arch.asyncio import SnmpEngine
 
@@ -35,6 +36,7 @@ class Variable:
     unit: str = ""
     values: dict = field(default_factory=dict)
     scale: float = 1
+    writable: bool = False
 
     def convert(self, value):
         if self.values:
@@ -123,6 +125,10 @@ def validate(config):
                 raise ValueError(f"{device.id}.{name}: scale must be finite and is only supported for Double")
             if not NAME.fullmatch(name) or name in RESERVED or variable.type not in TYPES:
                 raise ValueError(f"{device.id}: invalid variable name or type: {name}")
+            if variable.writable is not False and (
+                    variable.writable is not True or device.kind != "wib" or variable.type != "Boolean"
+                    or variable.values or not re.fullmatch(r"femb\.femb_power\.[0-3]", variable.source)):
+                raise ValueError(f"{device.id}.{name}: only Boolean WIB femb.femb_power.<0-3> can be writable")
             if device.kind == "pdu":
                 if not re.fullmatch(r"\d+(\.\d+)+", variable.source):
                     raise ValueError(f"{device.id}.{name}: source must be a numeric OID")
@@ -139,6 +145,7 @@ class Bridge:
         self.config = config
         self.server = Server()
         self.clients, self.nodes = {}, {}
+        self.writable = {}  # NodeId -> (device, variable) for values Ignition may write.
         self.tasks = []
         self.context = None
         self.snmp = None
@@ -154,6 +161,9 @@ class Bridge:
             if any(d.kind == "pdu" for d in self.config.devices):
                 self.snmp = SnmpEngine()
             await self.server.init()
+            if any(v.writable for d in self.config.devices for v in d.variables.values()):
+                # The bridge's own value updates also pass here, so only hook in when needed.
+                self.server.iserver.subscribe_server_callback(CallbackType.PostWrite, self._on_write)
             self.server.set_endpoint(self.config.endpoint)
             self.server.set_server_name("DUNE slow controls bridge")
             self.server.set_security_policy([ua.SecurityPolicyType.NoSecurity])
@@ -178,6 +188,9 @@ class Bridge:
                         ua.NodeId(f"Devices.{device.id}.{name}", index), name, initial, TYPES[variable.type])
                     await node.add_property(ua.NodeId(f"Devices.{device.id}.{name}.Unit", index),
                                             "Unit", variable.unit)
+                    if variable.writable:
+                        await node.set_writable()
+                        self.writable[node.nodeid] = (device, variable)
                     await node.write_value(ua.DataValue(
                         ua.Variant(initial, TYPES[variable.type]),
                         StatusCode=ua.StatusCode(ua.StatusCodes.BadWaitingForInitialData)))
@@ -214,7 +227,26 @@ class Bridge:
             self.context = None
         await self.server.stop()
         self.nodes.clear()
+        self.writable.clear()
         self._started = False
+
+    async def _on_write(self, event, _dispatcher):
+        """Forward an accepted OPC UA write to the device. The node holds the requested value
+        until the next poll publishes the device's readback; a failed command reports Bad."""
+        if not event.is_external:
+            return  # The bridge publishing its own readings.
+        for index, item in enumerate(event.request_params.NodesToWrite):
+            target = self.writable.get(item.NodeId)
+            if target is None or item.AttributeId != ua.AttributeIds.Value or not event.response_params[index].is_good():
+                continue
+            device, variable = target
+            value = item.Value.Value.Value
+            try:
+                await asyncio.wait_for(self.clients[device.id].write(variable.source, value), self.config.timeout)
+                LOG.info("%s: wrote %s = %s", device.id, variable.source, value)
+            except Exception as exc:  # noqa: BLE001 - report the failure to the writing client.
+                LOG.warning("%s: write %s = %s failed: %s", device.id, variable.source, value, exc)
+                event.response_params[index] = ua.StatusCode(ua.StatusCodes.BadNoCommunication)
 
     async def _poll(self, device, limiter):
         nodes = self.nodes[device.id]

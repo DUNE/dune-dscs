@@ -42,6 +42,8 @@ class BoardClient:
         self.kind, self.endpoint, self.context = kind, endpoint, context
         self.socket = None
         self.sequence = 0
+        # A poll and a write share one socket; REQ needs strict send/receive order.
+        self.lock = asyncio.Lock()
 
     async def close(self):
         if self.socket is not None:
@@ -57,6 +59,37 @@ class BoardClient:
         return await self.socket.recv()
 
     async def read(self, sources):
+        # Wait for the lock outside _read: a poll cancelled while waiting must not
+        # close the socket under a write that is still in progress.
+        async with self.lock:
+            return await self._read(sources)
+
+    async def write(self, source, value):
+        """Switch one FEMB (source femb.femb_power.<n>); the other three keep their state."""
+        if self.kind != "wib" or not source.startswith("femb.femb_power."):
+            raise ValueError(f"{source} is not writable")
+        index = int(source.rsplit(".", 1)[1])
+        async with self.lock:
+            try:
+                command = wib.Command()
+                command.cmd.Pack(wib.GetFEMBStatus())
+                status = wib.GetFEMBStatus.FEMBStatus.FromString(
+                    await self.exchange(command.SerializeToString()))
+                if len(status.femb_power) != 4:
+                    raise ValueError("invalid WIB power reply")
+                # PowerWIB sets all four FEMBs at once, so start from the current state.
+                power = list(status.femb_power)
+                power[index] = bool(value)
+                command = wib.Command()
+                command.cmd.Pack(wib.PowerWIB(femb0=power[0], femb1=power[1], femb2=power[2], femb3=power[3]))
+                reply = wib.Status.FromString(await self.exchange(command.SerializeToString()))
+                if not reply.success:
+                    raise ConnectionError(f"WIB refused the power change: {reply.extra.decode(errors='replace')}")
+            except (Exception, asyncio.CancelledError):
+                await self.close()  # Reset REQ's send/receive state, as after a failed read.
+                raise
+
+    async def _read(self, sources):
         messages = {}
         try:
             # Read each protobuf group once, even when several variables use it.

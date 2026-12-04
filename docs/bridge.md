@@ -24,8 +24,8 @@ Its optional `period` is the polling interval in seconds (default 1).
 `timeout` limits each device read; `concurrency` bounds simultaneous reads.
 One task per device prevents overlapping polls or a growing request queue.
 
-Each variable has a `source`, OPC UA `type`, optional `unit` and optional
-`values` mapping. The mapping translates native codes, such as PDU on/off
+Each variable has a `source`, OPC UA `type`, optional `unit`, optional
+`writable` flag and optional `values` mapping. The mapping translates native codes, such as PDU on/off
 values 7 and 8, into the common value type. Types are Boolean, Int32, UInt32,
 Int64, UInt64, Double and String. Sources are scalar fields; use numeric
 indices to select array entries.
@@ -74,8 +74,22 @@ and create subscribed OPC tags. Use Sequence or LastSuccess to check freshness:
 an unchanged measurement can retain its previous Ignition tag timestamp.
 Ignition may display `BadNoCommunication` as `Bad_NotConnected`.
 
-This first pass is read-only. Native device clients perform configuration;
-the bridge publishes their readback. It currently implements WIB, DAPHNE and
+## Writing FEMB power
+
+Only WIB FEMB power can be written. Mark a Boolean `femb.femb_power.<0-3>`
+variable `writable: true`, as in the examples; every other node stays read-only.
+A client write, such as an Ignition tag write, reads the WIB's FEMB status and
+sends `PowerWIB` with that FEMB changed and the other three unchanged. The write
+returns `BadNoCommunication` when the WIB does not answer within `timeout`.
+The node shows the requested value until the next poll publishes the WIB's
+readback, so a refused change reverts within one `period`. Polls and writes for
+one device share its connection and run one at a time.
+
+Writes use the same anonymous, unencrypted endpoint as reads: anyone who can
+reach the endpoint can switch FEMBs. Only the emulator has been tested.
+
+Native device clients perform all other configuration; the bridge publishes
+their readback. It currently implements WIB, DAPHNE and
 SNMP v2c PDU readers. IPMI/uTCA, PTC and other technologies need their own
 reader adapters. Each adapter returns the same source-to-value mapping.
 

@@ -53,7 +53,12 @@ class ConfigTests(unittest.TestCase):
                    Config(good.devices, timeout=float('nan'))]
         for change in ({'kind': 'ipmi'}, {'period': 0}, {'endpoint': 'udp://127.0.0.1:1'},
                        {'variables': {'Available': Variable('sensors.x')}},
-                       {'variables': {'Temperature': Variable('unknown.x')}}):
+                       {'variables': {'Temperature': Variable('unknown.x')}},
+                       {'variables': {'Temperature': Variable('sensors.ad7414_49_temp', writable=True)}},
+                       {'variables': {'Femb4On': Variable('femb.femb_power.4', 'Boolean', writable=True)}},
+                       {'variables': {'Femb0On': Variable('femb.femb_power.0', 'Boolean', writable='yes')}},
+                       {'kind': 'daphne', 'endpoint': 'tcp://127.0.0.1:1',
+                        'variables': {'Register': Variable('test_register.value', 'Boolean', writable=True)}}):
             config = deepcopy(good)
             for key, value in change.items():
                 setattr(config.devices[0], key, value)
@@ -149,6 +154,41 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         async def on():
             return await self.node('pdu-1', 'OutletOn').read_value()
         await eventually(on)
+
+    async def test_writable_femb_power_switches_the_wib(self):
+        self.config.devices[0].variables['Femb0On'].writable = True
+        self.config.devices[0].variables['Femb2On'] = Variable('femb.femb_power.2', 'Boolean', writable=True)
+        await self.start_bridge()
+        await self.node('wib-1', 'Femb2On').write_value(True)
+        await self.node('wib-1', 'Femb0On').write_value(True)
+
+        async def both_on():
+            return all(await self.client.read_values([self.node('wib-1', 'Femb0On'), self.node('wib-1', 'Femb2On')]))
+        await eventually(both_on)
+        await self.node('wib-1', 'Femb0On').write_value(False)
+
+        async def only_two_on():
+            sequence = await self.node('wib-1', 'Sequence').read_value()
+
+            async def newer_poll():
+                return await self.node('wib-1', 'Sequence').read_value() > sequence
+            await eventually(newer_poll)
+            return (await self.client.read_values([self.node('wib-1', 'Femb0On'), self.node('wib-1', 'Femb2On')])
+                    == [False, True])
+        await eventually(only_two_on)
+        with self.assertRaises(ua.UaStatusCodeError):
+            await self.node('wib-1', 'Temperature').write_value(1.0)  # Measurements stay read-only.
+
+    async def test_failed_femb_write_reports_bad_status(self):
+        self.config.devices[0].variables['Femb0On'].writable = True
+        await self.start_bridge()
+        self.tasks[0].cancel()
+        await asyncio.gather(self.tasks[0], return_exceptions=True)
+        with self.assertRaises(ua.UaStatusCodeError) as error:
+            await self.node('wib-1', 'Femb0On').write_value(True)
+        self.assertEqual(error.exception.code, ua.StatusCodes.BadNoCommunication)
+        for task in self.bridge.tasks:
+            self.assertFalse(task.done())
 
     async def test_device_loss_preserves_sample_time_and_recovers(self):
         await self.start_bridge()

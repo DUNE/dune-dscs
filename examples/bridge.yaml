@@ -7,7 +7,7 @@ devices:
     endpoint: tcp://127.0.0.1:1234
     variables:
       TemperatureC: {source: sensors.ad7414_49_temp, type: Double, unit: degC}
-      Femb0On: {source: femb.femb_power.0, type: Boolean}
+      Femb0On: {source: femb.femb_power.0, type: Boolean, writable: true}
   - id: daphne-001
     kind: daphne
     endpoint: tcp://127.0.0.1:40001
