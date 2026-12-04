@@ -402,12 +402,6 @@ uv run python examples/scripts/wib_femb_status.py tcp://127.0.0.1:1234 --watch 1
 7. **A lock per device** (`bridge_clients.py:46`, used at lines 62 and 70)
    Polls and writes use the same ZMQ socket. That socket type (REQ) must strictly alternate send and receive, so a write arriving in the middle of a poll would break it. With the lock, the poll and the write take turns. The old read code is unchanged; it was renamed to `_read` and is now called under the lock.
 
-#### Summary of changes
-
-- Created a config template for WIB devices.
-- Created a script to switch FEMBs on and off without changing the code.
-- Made it possible to switch FEMBs from Ignition.
-
 ---
 
 ## Ignition
