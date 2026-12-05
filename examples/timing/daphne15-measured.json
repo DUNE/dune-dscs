@@ -1,7 +1,8 @@
 {
   "kind": "daphne",
-  "basis": "Measured on np04-onl-004 to np04-daphne-015 (10.73.137.16:40001), 2026-11-10; five samples per operation. First info sample includes connection setup. GeneralInfo can contain cached sensor values; acquisition freshness was not measured.",
+  "basis": "Reads measured on np04-onl-004 to np04-daphne-015 (10.73.137.16:40001), 2026-11-10; five samples per operation. First info sample includes connection setup. GeneralInfo can contain cached sensor values. Configure uses the rounded per-device configure-plus-readback p95 from the sc_emu full-fleet emulator benchmark (2f43a19, evidence/configuration-20261006/full-report.json).",
   "delays_ms": {
+    "MT2_CONFIGURE_FE_REQ": [132],
     "MT2_READ_GENERAL_INFO_REQ": [
       0.3514409763738513,
       1.115242950618267,

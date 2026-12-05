@@ -74,10 +74,15 @@ and create subscribed OPC tags. Use Sequence or LastSuccess to check freshness:
 an unchanged measurement can retain its previous Ignition tag timestamp.
 Ignition may display `BadNoCommunication` as `Bad_NotConnected`.
 
-This first pass is read-only. Native device clients perform configuration;
-the bridge publishes their readback. It currently implements WIB, DAPHNE and
-SNMP v2c PDU readers. IPMI/uTCA, PTC and other technologies need their own
-reader adapters. Each adapter returns the same source-to-value mapping.
+Monitoring variables are read-only. Set `command_timeout: 30` on a device to
+expose configuration methods under its OPC UA object. Each takes one JSON
+string and returns the acknowledgement. Use protobuf JSON for WIB
+`ConfigureWIB`, `ConfigurePower`, `PowerWIB` and DAPHNE `ConfigureDAPHNE`.
+PDU `SetOutlets` accepts a map such as `{"1": true, "2": false}`.
+The next poll publishes readback. `command_concurrency` sets simultaneous
+commands per bridge (default 64). Set client request and watchdog timeouts
+to cover long commands and any queue time.
+IPMI/uTCA and PTC need their own adapters.
 
 The default endpoint is loopback, with anonymous OPC UA and no message
 encryption. Use an SSH tunnel for the remote test. OPC UA certificates,
