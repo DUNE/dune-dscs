@@ -80,10 +80,12 @@ Only WIB FEMB power can be written. Mark a Boolean `femb.femb_power.<0-3>`
 variable `writable: true`, as in the examples; every other node stays read-only.
 A client write, such as an Ignition tag write, reads the WIB's FEMB status and
 sends `PowerWIB` with that FEMB changed and the other three unchanged. The write
-returns `BadNoCommunication` when the WIB does not answer within `timeout`.
-The node shows the requested value until the next poll publishes the WIB's
-readback, so a refused change reverts within one `period`. Polls and writes for
-one device share its connection and run one at a time.
+returns `BadNoCommunication` when the WIB does not answer within `timeout`, or
+at once, without contacting the WIB, when its last poll failed. A failed write
+restores the node to the last poll's readback. A successful write shows the
+requested value until the next poll publishes the WIB's readback, so a change
+the WIB accepts but does not apply reverts within one `period`. Polls and writes
+for one device share its connection and run one at a time.
 
 Writes use the same anonymous, unencrypted endpoint as reads: anyone who can
 reach the endpoint can switch FEMBs. Only the emulator has been tested.

@@ -368,6 +368,21 @@ uv run python examples/scripts/wib_femb_status.py tcp://127.0.0.1:1234 --watch 1
 
 `--watch 1` makes the script ask the emulator again every 1 second, printing one line each time, until you press `Ctrl-C`.
 
+### When a write fails
+
+- **The WIB is known to be down** (its last read failed, `Available` is false): the bridge refuses the write without contacting the WIB. Ignition gets the failure straight away.
+- **The WIB stops answering during the write**: the write fails after `timeout` (default 2 s).
+
+In both cases Ignition shows that the write failed, the tag goes back to the last state read from the WIB, and the bridge log shows the reason, for example:
+
+```
+wib-001: write femb.femb_power.1 = True failed: ConnectionError: device unavailable
+```
+
+The tag briefly shows the clicked value before it goes back, because the OPC UA library stores a write before the bridge forwards it. While the WIB is down the tag has Bad quality, and OPC UA sends no value with a Bad quality, so Ignition keeps its last value with a Bad-quality marker until the WIB answers again.
+
+In Ignition, bind the switch's **Enabled** property to the device's `Available` tag, so the switch can't be clicked while the WIB is down.
+
 ### Implementation details
 
 #### `src/dune_dscs/bridge.py`: the OPC UA side
@@ -378,17 +393,18 @@ uv run python examples/scripts/wib_femb_status.py tcp://127.0.0.1:1234 --watch 1
 2. **Config check** (`bridge.py:128-131`)
    At start-up, the bridge refuses `writable` on anything other than a Boolean `femb.femb_power.0`–`3` of a WIB, so a typo can't make a voltage writable.
 
-3. **Making the node writable** (`bridge.py:191-193`)
+3. **Making the node writable** (`bridge.py:193-194`)
    While building the OPC UA tree, each writable variable's node gets `set_writable()`. That is the OPC UA permission Ignition checks before it lets you write. The bridge also remembers which node belongs to which device and variable (`self.writable`).
 
-4. **Listening for writes** (`bridge.py:164-166`)
+4. **Listening for writes** (`bridge.py:165-167`)
    The OPC UA library (`asyncua`) can call a function after every write. The bridge registers `_on_write` there, but only if at least one variable is writable. This hook is also called for every value the bridge publishes itself, so read-only configs such as the stress tests skip it entirely and run exactly as before.
 
-5. **`_on_write`** (`bridge.py:233`): what happens when Ignition writes
-   - It ignores the bridge's own updates (`is_external`, line 236), so only writes from outside clients like Ignition count.
+5. **`_on_write`** (`bridge.py:235`): what happens when Ignition writes
+   - It ignores the bridge's own updates (`is_external`, line 238), so only writes from outside clients like Ignition count.
    - It ignores writes to nodes that aren't writable, and writes the library already rejected.
+   - If the device's last read failed, it refuses the write without contacting the WIB (line 248).
    - Otherwise it calls the WIB client's `write()`, with the normal timeout.
-   - If that fails, it changes the write's answer to `BadNoCommunication`, so Ignition shows that the write failed.
+   - If that fails, it changes the write's answer to `BadNoCommunication`, so Ignition shows that the write failed, and puts the last values read from the WIB back into the tag (`self.readback`, saved after every read at line 304).
 
 #### `src/dune_dscs/bridge_clients.py`: the WIB side
 
