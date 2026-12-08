@@ -380,6 +380,8 @@ Each figure prints the file it wrote and a few key numbers. Re-running overwrite
 
 | Topic | Id | Output | Shows |
 |---|---|---|---|
+| `overview` → `figures/overview/` | `bridge` | `bridge_scheme.png` | Scheme: how the bridge works (devices → polling → OPC UA → Ignition, write path back) |
+| | `bridge-read` | `bridge_read_scheme.png` | Scheme: how devices are read (one task per device, wait for one of 32 read slots, read, write to OPC UA, sleep) |
 | `scaling` → `figures/new_bridge_scaling/` | `cpu` | `cpu_normalised_vs_N.png` | CPU per device read and per variable vs N, old vs new bridge |
 | | `ram` | `slides/ram_old_vs_new_metrics_off.png` | RAM vs N, old vs new (metrics on/off), RAM per device |
 | | `publish-per-write` | `publish_per_write_vs_N.png` | OPC UA publish time per write vs N, old vs new |
@@ -407,7 +409,7 @@ Each figure prints the file it wrote and a few key numbers. Re-running overwrite
 Figures with a `--data` default show one run and write to `figures/<run folder>/`; the others
 always read the same fixed runs (named in `--list`) and write to the folder shown.
 
-To change a figure, edit its function in `plotting/<topic>.py` (`scaling`, `lateness`,
+To change a figure, edit its function in `plotting/<topic>.py` (`overview`, `scaling`, `lateness`,
 `bunching`, `stagger`, `drift`; the function name is in `make_figures.py`). Shared colours,
 plot styles and data loading are in `plotting/common.py`. To add a figure, write a function
 `name(data)` that returns the saved path(s), wrap it in `@style(...)`, and add one line to the

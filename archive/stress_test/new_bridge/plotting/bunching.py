@@ -96,6 +96,65 @@ def evidence(data=None):
     return save(fig, out_dir("lateness_investigation") / "5_bunching_evidence_simple.png", dpi=200)
 
 
+
+@style(STYLE_14, {"axes.labelsize": 17, "xtick.labelsize": 15, "ytick.labelsize": 15, "legend.fontsize": 16})
+def evidence_simple(data=None):
+    """Figure 5s (1 x 2, slide), two versions: 5s_bunching_simple_a.png (left with arrivals) and _b (starts only).
+    Left: filled histogram of poll starts (and of values arriving in OPC UA) in a typical 5 s cycle at N = 1000,
+    devices per 10 ms in one typical cycle (closest to the median width and last-value time of cycles 2-60). Right: per position in the burst, the read stays ~20 ms and only
+    the wait for a free slot grows (median and 5-95 %)."""
+    run = RESULTS / "new_bridge_gcfreeze_N1000"
+    conc = settings(run, 1000)["concurrency"]
+    p = pd.read_csv(run / "polls_N1000.csv")
+    p = p[p.error.isna()].copy()
+    p["start_ms"] = (p.start_unix_s - p.groupby("cycle").start_unix_s.transform("min")) * 1000
+    p["finish_ms"] = p.start_ms + p.total_ms
+    p["rank"] = p.groupby("cycle").start_unix_s.rank(method="first").astype(int)
+    later = p[p.cycle > p.cycle.min()]           # cycle 1: slow emulator replies at start-up
+    per = later.groupby("cycle").agg(width=("start_ms", "max"), last=("finish_ms", "max"))
+    med = per.median()
+    typical = ((per.width - med.width).abs() / med.width + (per["last"] - med["last"]).abs() / med["last"]).idxmin()
+    one = later[later.cycle == typical]          # the cycle closest to the median width and last-value time
+    spread, drain = one.start_ms.max(), one.finish_ms.max()
+    edges = np.arange(0, 1001, 10)
+    print(f"typical cycle {typical}: starts within {spread:.0f} ms, last value {drain:.0f} ms "
+          f"(medians {med.width:.0f} / {med['last']:.0f} ms)")
+
+    bins = np.arange(0, 1001, 50); x = (bins[:-1] + bins[1:]) / 2
+    g = p.groupby(pd.cut(p["rank"], bins), observed=True)
+
+    paths = []
+    for version, arrivals in (("a", True), ("b", False)):
+        fig, (a, b) = plt.subplots(1, 2, figsize=(16, 6.5))
+
+        a.hist(one.start_ms, bins=edges, color=ORANGE, alpha=0.85, label="polls starting")
+        if arrivals:
+            a.hist(one.finish_ms, bins=edges, color=BLUE, alpha=0.6, label="values arriving in OPC UA")
+        top = a.get_ylim()[1]
+        a.annotate(f"all started after {spread:.0f} ms", (spread, top * 0.02), xytext=(spread + 60, top * 0.6),
+                   color=ORANGE, fontsize=17, weight="bold", arrowprops=dict(arrowstyle="-", color=ORANGE, lw=1.5))
+        if arrivals:
+            a.annotate(f"last value after {drain:.0f} ms", (drain, top * 0.02), xytext=(drain + 20, top * 0.35),
+                       color=BLUE, fontsize=17, weight="bold", ha="center",
+                       arrowprops=dict(arrowstyle="-", color=BLUE, lw=1.5))
+        a.set_xlim(0, 1000)
+        a.set_xlabel("Time since the cycle started (ms)"); a.set_ylabel("Devices per 10 ms")
+        a.legend(loc="upper right")
+        a.set_title("All devices start together, N = 1000", loc="left", fontsize=19)
+
+        b.fill_between(x, g.queue_ms.quantile(0.05), g.queue_ms.quantile(0.95), color=RED, alpha=0.15, lw=0,
+                       label="waiting, 5–95 %")
+        b.plot(x, g.queue_ms.median(), "o-", color=RED, lw=3, ms=7, label="waiting for a free slot, median")
+        b.plot(x, g.query_ms.median(), "o-", color=GREEN, lw=3, ms=7, label="reading the device, median")
+        b.set_xlim(0, 1000); b.set_ylim(0, 750)
+        b.set_xlabel("Position in the start burst"); b.set_ylabel("Time (ms)")
+        b.legend(loc="upper left")
+        b.set_title(f"Only the waiting grows ({conc} read slots)", loc="left", fontsize=19)
+
+        fig.tight_layout(w_pad=3)
+        paths.append(save(fig, out_dir("lateness_investigation") / f"5s_bunching_simple_{version}.png", dpi=200))
+    return paths
+
 def _circular_width(phases, per):
     """Burst width: period minus the largest empty gap (handles a burst drifting past the end of the period)."""
     x = np.sort(phases)
