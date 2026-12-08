@@ -24,6 +24,7 @@ class Wib:
         self.nan_0v9, self.missing_0v9 = nan_0v9, missing_0v9
         self.garbage_reply, self.garbage_0v9 = garbage_reply, garbage_0v9
         self.femb_power = [False] * 4
+        self.config = pb.ConfigureWIB()
         self.configuration_generation = 0
         self.sensors = {}
         self.timing_locked = False
@@ -147,9 +148,12 @@ class Wib:
 
         if _is(packed, pb.ConfigureWIB):
             request = _unpack(packed, pb.ConfigureWIB())
-            enabled = tuple(item.enabled for item in request.fembs[:4])
+            if len(request.fembs) > 4:
+                return pb.Status(success=False, extra=b"expected at most four FEMBs").SerializeToString()
+            enabled = tuple(item.enabled for item in request.fembs)
             enabled = enabled + (False,) * (4 - len(enabled))
             generation = await self.configure(enabled)
+            self.config.CopyFrom(request)
             return pb.Status(
                 success=True, extra=f"emulated WIB configuration generation {generation}\n".encode()
             ).SerializeToString()

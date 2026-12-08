@@ -52,14 +52,8 @@ class ConfigTests(unittest.TestCase):
         invalid = [Config([]), Config(good.devices * 2), Config(good.devices, concurrency=0),
                    Config(good.devices, timeout=float('nan'))]
         for change in ({'kind': 'ipmi'}, {'period': 0}, {'endpoint': 'udp://127.0.0.1:1'},
-                       {'write_interval': -1}, {'write_interval': float('inf')},
                        {'variables': {'Available': Variable('sensors.x')}},
-                       {'variables': {'Temperature': Variable('unknown.x')}},
-                       {'variables': {'Temperature': Variable('sensors.ad7414_49_temp', writable=True)}},
-                       {'variables': {'Femb4On': Variable('femb.femb_power.4', 'Boolean', writable=True)}},
-                       {'variables': {'Femb0On': Variable('femb.femb_power.0', 'Boolean', writable='yes')}},
-                       {'kind': 'daphne', 'endpoint': 'tcp://127.0.0.1:1',
-                        'variables': {'Register': Variable('test_register.value', 'Boolean', writable=True)}}):
+                       {'variables': {'Temperature': Variable('unknown.x')}}):
             config = deepcopy(good)
             for key, value in change.items():
                 setattr(config.devices[0], key, value)
@@ -95,7 +89,8 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
                    {'Temperature': Variable('sensors.ad7414_49_temp', unit='degC'),
                     'Femb0On': Variable('femb.femb_power.0', 'Boolean')}, period=0.05),
             Device('daphne-1', 'daphne', f'tcp://127.0.0.1:{self.daphne_port}',
-                   {'Register': Variable('test_register.value', 'UInt32')}, period=0.05),
+                   {'Register': Variable('test_register.value', 'UInt32'),
+                    'Threshold': Variable('counters.snapshots.0.threshold', 'UInt32')}, period=0.05),
             Device('pdu-1', 'pdu', f'udp://127.0.0.1:{self.pdu.port}',
                    {'OutletOn': Variable('1.3.6.1.4.1.13742.6.4.1.2.1.3.1.1',
                                          'Boolean', values={7: True, 8: False})}, period=0.05),
@@ -156,89 +151,37 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
             return await self.node('pdu-1', 'OutletOn').read_value()
         await eventually(on)
 
-    async def test_writable_femb_power_switches_the_wib(self):
-        self.config.devices[0].write_interval = 0  # Switches FEMB 0 back right away.
-        self.config.devices[0].variables['Femb0On'].writable = True
-        self.config.devices[0].variables['Femb2On'] = Variable('femb.femb_power.2', 'Boolean', writable=True)
+    async def test_configuration_methods_apply_native_state(self):
+        for device in self.config.devices:
+            device.command_timeout = 1
         await self.start_bridge()
-        await self.node('wib-1', 'Femb2On').write_value(True)
-        await self.node('wib-1', 'Femb0On').write_value(True)
 
-        async def both_on():
-            return all(await self.client.read_values([self.node('wib-1', 'Femb0On'), self.node('wib-1', 'Femb2On')]))
-        await eventually(both_on)
-        await self.node('wib-1', 'Femb0On').write_value(False)
+        async def call(device, method, *args):
+            node = self.client.get_node(ua.NodeId(f'Devices.{device}', self.index))
+            return await node.call_method(self.node(device, method), *args)
 
-        async def only_two_on():
-            sequence = await self.node('wib-1', 'Sequence').read_value()
+        await call('wib-1', 'ConfigurePower', '{"ldoA0": 2.5}')
+        await call('wib-1', 'PowerWIB', '{"femb0": true}')
+        await call('wib-1', 'ConfigureWIB', '{"fembs": [{"enabled": false, "gain": 3}]}')
+        with self.assertRaises(ua.UaStatusCodeError) as invalid:
+            await call('wib-1', 'ConfigureWIB', '{"unknown": true}')
+        self.assertEqual(invalid.exception.code, ua.StatusCodes.BadInvalidArgument)
+        await call('wib-1', 'ConfigureWIB', '{"fembs": [{"enabled": true, "gain": 3}]}')
+        await call('daphne-1', 'ConfigureDAPHNE',
+                   '{"channels": [{"id": 0}], "afes": [{"id": 0, "vBias": 800}], "selfTriggerThreshold": 123}')
+        with self.assertRaises(ua.UaStatusCodeError) as rejected:
+            await call('daphne-1', 'ConfigureDAPHNE', '{"channels": [{"id": 40}]}')
+        self.assertEqual(rejected.exception.code, ua.StatusCodes.BadRequestNotAllowed)
+        await call('pdu-1', 'SetOutlets', '{"1": true, "2": true}')
+        self.assertTrue(self.pdu.model.outlets[2])
 
-            async def newer_poll():
-                return await self.node('wib-1', 'Sequence').read_value() > sequence
-            await eventually(newer_poll)
-            return (await self.client.read_values([self.node('wib-1', 'Femb0On'), self.node('wib-1', 'Femb2On')])
-                    == [False, True])
-        await eventually(only_two_on)
-        with self.assertRaises(ua.UaStatusCodeError):
-            await self.node('wib-1', 'Temperature').write_value(1.0)  # Measurements stay read-only.
+        async def configured():
+            return await self.client.read_values([
+                self.node('wib-1', 'Femb0On'), self.node('daphne-1', 'Threshold'),
+                self.node('pdu-1', 'OutletOn'),
+            ]) == [True, 123, True]
 
-    async def test_repeated_and_too_frequent_femb_writes(self):
-        self.config.devices[0].write_interval = 60
-        self.config.devices[0].variables['Femb0On'].writable = True
-        await self.start_bridge()
-        client = self.bridge.clients['wib-1']
-        with self.assertLogs('dune_dscs.bridge', 'INFO') as log:
-            await self.node('wib-1', 'Femb0On').write_value(True)
-            await self.node('wib-1', 'Femb0On').write_value(True)  # A second click with the same value.
-        self.assertIn('wrote femb.femb_power.0 = True', log.output[0])
-        self.assertIn('already femb.femb_power.0 = True', log.output[1])
-        self.assertEqual(list(client.changed), [0])
-        sent = client.changed[0]
-
-        async def polled_on():  # A poll has read the new state from the WIB.
-            return self.bridge.readback['wib-1'][0]['Femb0On'] is True
-        await eventually(polled_on)
-        with (self.assertRaises(ua.UaStatusCodeError) as error,
-              self.assertLogs('dune_dscs.bridge', 'WARNING') as log):
-            await self.node('wib-1', 'Femb0On').write_value(False)  # Switching back within 60 s.
-        self.assertEqual(error.exception.code, ua.StatusCodes.BadRequestNotAllowed)
-        self.assertIn('WriteTooSoon: FEMB 0 changed', log.output[0])
-        self.assertEqual(client.changed[0], sent)  # No PowerWIB was sent.
-        self.assertIs(await self.node('wib-1', 'Femb0On').read_value(), True)  # Readback restored.
-        self.assertIsNotNone(client.socket)  # The refusal kept the connection.
-
-    async def test_failed_femb_write_reports_bad_status(self):
-        self.config.devices[0].variables['Femb0On'].writable = True
-        await self.start_bridge()
-        # The WIB is still available, but this write times out.
-        with (patch.object(self.bridge.clients['wib-1'], 'write', side_effect=TimeoutError()),
-              self.assertRaises(ua.UaStatusCodeError) as error,
-              self.assertLogs('dune_dscs.bridge', 'WARNING') as log):
-            await self.node('wib-1', 'Femb0On').write_value(True)
-        self.assertEqual(error.exception.code, ua.StatusCodes.BadNoCommunication)
-        self.assertIn('failed: TimeoutError', log.output[0])
-        # The node shows the WIB's last readback again, not the requested value.
-        self.assertIs(await self.node('wib-1', 'Femb0On').read_value(), False)
-        for task in self.bridge.tasks:
-            self.assertFalse(task.done())
-
-    async def test_femb_write_to_unavailable_wib_is_refused(self):
-        self.config.devices[0].variables['Femb0On'].writable = True
-        await self.start_bridge()
-        self.tasks[0].cancel()
-        await asyncio.gather(self.tasks[0], return_exceptions=True)
-
-        async def offline():
-            return not await self.node('wib-1', 'Available').read_value()
-        await eventually(offline)
-        with (patch.object(self.bridge.clients['wib-1'], 'write') as write,
-              self.assertRaises(ua.UaStatusCodeError) as error,
-              self.assertLogs('dune_dscs.bridge', 'WARNING') as log):
-            await self.node('wib-1', 'Femb0On').write_value(True)
-        write.assert_not_called()  # Refused without contacting the WIB.
-        self.assertEqual(error.exception.code, ua.StatusCodes.BadNoCommunication)
-        self.assertIn('device unavailable', log.output[0])
-        restored = await self.node('wib-1', 'Femb0On').read_data_value(raise_on_bad_status=False)
-        self.assertEqual(restored.StatusCode.value, ua.StatusCodes.BadNoCommunication)
+        await eventually(configured)
 
     async def test_device_loss_preserves_sample_time_and_recovers(self):
         await self.start_bridge()

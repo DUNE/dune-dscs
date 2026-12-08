@@ -9,10 +9,10 @@ devices:
     period: 5
     variables:
       TemperatureC: {source: sensors.ad7414_4d_temp, type: Double, unit: degC}
-      Femb0On: {source: femb.femb_power.0, type: Boolean, writable: true}
-      Femb1On: {source: femb.femb_power.1, type: Boolean, writable: true}
-      Femb2On: {source: femb.femb_power.2, type: Boolean, writable: true}
-      Femb3On: {source: femb.femb_power.3, type: Boolean, writable: true}
+      Femb0On: {source: femb.femb_power.0, type: Boolean}
+      Femb1On: {source: femb.femb_power.1, type: Boolean}
+      Femb2On: {source: femb.femb_power.2, type: Boolean}
+      Femb3On: {source: femb.femb_power.3, type: Boolean}
       Board0V85: {source: sensors.ltc2991_48_voltages.1, type: Double, unit: V}
       Board0V9: {source: sensors.ltc2991_48_voltages.3, type: Double, unit: V}
       Board2V5: {source: sensors.ltc2991_48_voltages.5, type: Double, unit: V}

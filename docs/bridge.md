@@ -21,13 +21,11 @@ process resources and OPC UA read measurements.
 The [example](../examples/bridge.yaml) selects device addresses and measurements.
 Each device needs an `id`, `kind`, `endpoint` and `variables` mapping.
 Its optional `period` is the polling interval in seconds (default 1).
-A WIB's optional `write_interval` is the minimum time in seconds between power
-changes of one FEMB (default 1, 0 turns it off).
 `timeout` limits each device read; `concurrency` bounds simultaneous reads.
 One task per device prevents overlapping polls or a growing request queue.
 
-Each variable has a `source`, OPC UA `type`, optional `unit`, optional
-`writable` flag and optional `values` mapping. The mapping translates native codes, such as PDU on/off
+Each variable has a `source`, OPC UA `type`, optional `unit` and optional
+`values` mapping. The mapping translates native codes, such as PDU on/off
 values 7 and 8, into the common value type. Types are Boolean, Int32, UInt32,
 Int64, UInt64, Double and String. Sources are scalar fields; use numeric
 indices to select array entries.
@@ -76,29 +74,15 @@ and create subscribed OPC tags. Use Sequence or LastSuccess to check freshness:
 an unchanged measurement can retain its previous Ignition tag timestamp.
 Ignition may display `BadNoCommunication` as `Bad_NotConnected`.
 
-## Writing FEMB power
-
-Only WIB FEMB power can be written. Mark a Boolean `femb.femb_power.<0-3>`
-variable `writable: true`, as in the examples; every other node stays read-only.
-A client write, such as an Ignition tag write, reads the WIB's FEMB status and
-sends `PowerWIB` with that FEMB changed and the other three unchanged. The write
-returns `BadNoCommunication` when the WIB does not answer within `timeout`, or
-at once, without contacting the WIB, when its last poll failed. A failed write
-restores the node to the last poll's readback. A write of the state the FEMB
-already has sends no `PowerWIB` and succeeds. A change less than
-`write_interval` after that FEMB's last change returns `BadRequestNotAllowed`
-without sending `PowerWIB`. A successful write shows the
-requested value until the next poll publishes the WIB's readback, so a change
-the WIB accepts but does not apply reverts within one `period`. Polls and writes
-for one device share its connection and run one at a time.
-
-Writes use the same anonymous, unencrypted endpoint as reads: anyone who can
-reach the endpoint can switch FEMBs. Only the emulator has been tested.
-
-Native device clients perform all other configuration; the bridge publishes
-their readback. It currently implements WIB, DAPHNE and
-SNMP v2c PDU readers. IPMI/uTCA, PTC and other technologies need their own
-reader adapters. Each adapter returns the same source-to-value mapping.
+Monitoring variables are read-only. Set `command_timeout: 30` on a device to
+expose configuration methods under its OPC UA object. Each takes one JSON
+string and returns the acknowledgement. Use protobuf JSON for WIB
+`ConfigureWIB`, `ConfigurePower`, `PowerWIB` and DAPHNE `ConfigureDAPHNE`.
+PDU `SetOutlets` accepts a map such as `{"1": true, "2": false}`.
+The next poll publishes readback. `command_concurrency` sets simultaneous
+commands per bridge (default 64). Set client request and watchdog timeouts
+to cover long commands and any queue time.
+IPMI/uTCA and PTC need their own adapters.
 
 The default endpoint is loopback, with anonymous OPC UA and no message
 encryption. Use an SSH tunnel for the remote test. OPC UA certificates,
