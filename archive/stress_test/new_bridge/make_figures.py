@@ -17,11 +17,14 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from plotting import bunching, drift, lateness, scaling, stagger  # noqa: E402
+from plotting import bunching, drift, lateness, overview, scaling, stagger  # noqa: E402
 from plotting.common import data_dir  # noqa: E402
 
 # id: (topic, function, default run folder or None, output)
 FIGURES = {
+    # how the bridge works -> figures/overview/
+    "bridge":            ("overview", overview.scheme, None, "bridge_scheme.png"),
+    "bridge-read":       ("overview", overview.read_scheme, None, "bridge_read_scheme.png"),
     # scaling series and old vs new bridge -> figures/new_bridge_scaling/
     "cpu":               ("scaling", scaling.cpu, None, "cpu_normalised_vs_N.png"),
     "ram":               ("scaling", scaling.ram, None, "slides/ram_old_vs_new_metrics_off.png"),
@@ -38,6 +41,7 @@ FIGURES = {
     "4":                 ("lateness", lateness.gc_explained, None, "4_gc_explained.png"),
     # start burst (bunching)
     "5":                 ("bunching", bunching.evidence, None, "5_bunching_evidence_simple.png (lateness_investigation)"),
+    "5s":                ("bunching", bunching.evidence_simple, None, "5s_bunching_simple_a.png (with arrivals), _b.png (starts only) (lateness_investigation)"),
     "bunching-long":     ("bunching", bunching.long_run, "new_bridge_bunching_long", "bunching_over_time_N<N>.png + .csv"),
     "bunching-slide":    ("bunching", bunching.slide, "new_bridge_bunching_long", "1_wait.png, 2_spread.png, bunching_slide.png"),
     "schematic":         ("bunching", bunching.schematic, "new_bridge_bunching_long", "schematic_queue.png, schematic_clock.png"),
