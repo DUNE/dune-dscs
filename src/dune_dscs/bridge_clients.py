@@ -1,6 +1,8 @@
 """Native readers. Each returns {configured source: scalar value}."""
 
 import asyncio
+import math
+import time
 
 import zmq
 from pysnmp.hlapi.v3arch.asyncio import (
@@ -31,6 +33,10 @@ DAPHNE_READS = {
 }
 
 
+class WriteTooSoon(Exception):
+    """A FEMB power change came before the minimum interval since the last one."""
+
+
 def field(message, path):
     for part in path.split("."):
         message = message[int(part)] if part.isdecimal() else getattr(message, part)
@@ -38,8 +44,10 @@ def field(message, path):
 
 
 class BoardClient:
-    def __init__(self, kind, endpoint, context):
+    def __init__(self, kind, endpoint, context, write_interval=0):
         self.kind, self.endpoint, self.context = kind, endpoint, context
+        self.write_interval = write_interval
+        self.changed = {}  # FEMB index -> monotonic time of its last PowerWIB.
         self.socket = None
         self.sequence = 0
         # A poll and a write share one socket; REQ needs strict send/receive order.
@@ -65,7 +73,8 @@ class BoardClient:
             return await self._read(sources)
 
     async def write(self, source, value):
-        """Switch one FEMB (source femb.femb_power.<n>); the other three keep their state."""
+        """Switch one FEMB (source femb.femb_power.<n>); the other three keep their state.
+        Returns False, without sending PowerWIB, when the FEMB is already in that state."""
         if self.kind != "wib" or not source.startswith("femb.femb_power."):
             raise ValueError(f"{source} is not writable")
         index = int(source.rsplit(".", 1)[1])
@@ -79,12 +88,23 @@ class BoardClient:
                     raise ValueError("invalid WIB power reply")
                 # PowerWIB sets all four FEMBs at once, so start from the current state.
                 power = list(status.femb_power)
+                if power[index] == bool(value):
+                    return False
+                since = time.monotonic() - self.changed.get(index, -math.inf)
+                if since < self.write_interval:
+                    raise WriteTooSoon(f"FEMB {index} changed {since:.1f} s ago, "
+                                       f"minimum {self.write_interval:g} s between changes")
                 power[index] = bool(value)
+                # Counted even if the reply is lost: the WIB may have switched anyway.
+                self.changed[index] = time.monotonic()
                 command = wib.Command()
                 command.cmd.Pack(wib.PowerWIB(femb0=power[0], femb1=power[1], femb2=power[2], femb3=power[3]))
                 reply = wib.Status.FromString(await self.exchange(command.SerializeToString()))
                 if not reply.success:
                     raise ConnectionError(f"WIB refused the power change: {reply.extra.decode(errors='replace')}")
+                return True
+            except WriteTooSoon:
+                raise  # Refused before PowerWIB; the socket is in a clean state.
             except (Exception, asyncio.CancelledError):
                 await self.close()  # Reset REQ's send/receive state, as after a failed read.
                 raise

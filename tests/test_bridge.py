@@ -52,6 +52,7 @@ class ConfigTests(unittest.TestCase):
         invalid = [Config([]), Config(good.devices * 2), Config(good.devices, concurrency=0),
                    Config(good.devices, timeout=float('nan'))]
         for change in ({'kind': 'ipmi'}, {'period': 0}, {'endpoint': 'udp://127.0.0.1:1'},
+                       {'write_interval': -1}, {'write_interval': float('inf')},
                        {'variables': {'Available': Variable('sensors.x')}},
                        {'variables': {'Temperature': Variable('unknown.x')}},
                        {'variables': {'Temperature': Variable('sensors.ad7414_49_temp', writable=True)}},
@@ -156,6 +157,7 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         await eventually(on)
 
     async def test_writable_femb_power_switches_the_wib(self):
+        self.config.devices[0].write_interval = 0  # Switches FEMB 0 back right away.
         self.config.devices[0].variables['Femb0On'].writable = True
         self.config.devices[0].variables['Femb2On'] = Variable('femb.femb_power.2', 'Boolean', writable=True)
         await self.start_bridge()
@@ -178,6 +180,31 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         await eventually(only_two_on)
         with self.assertRaises(ua.UaStatusCodeError):
             await self.node('wib-1', 'Temperature').write_value(1.0)  # Measurements stay read-only.
+
+    async def test_repeated_and_too_frequent_femb_writes(self):
+        self.config.devices[0].write_interval = 60
+        self.config.devices[0].variables['Femb0On'].writable = True
+        await self.start_bridge()
+        client = self.bridge.clients['wib-1']
+        with self.assertLogs('dune_dscs.bridge', 'INFO') as log:
+            await self.node('wib-1', 'Femb0On').write_value(True)
+            await self.node('wib-1', 'Femb0On').write_value(True)  # A second click with the same value.
+        self.assertIn('wrote femb.femb_power.0 = True', log.output[0])
+        self.assertIn('already femb.femb_power.0 = True', log.output[1])
+        self.assertEqual(list(client.changed), [0])
+        sent = client.changed[0]
+
+        async def polled_on():  # A poll has read the new state from the WIB.
+            return self.bridge.readback['wib-1'][0]['Femb0On'] is True
+        await eventually(polled_on)
+        with (self.assertRaises(ua.UaStatusCodeError) as error,
+              self.assertLogs('dune_dscs.bridge', 'WARNING') as log):
+            await self.node('wib-1', 'Femb0On').write_value(False)  # Switching back within 60 s.
+        self.assertEqual(error.exception.code, ua.StatusCodes.BadRequestNotAllowed)
+        self.assertIn('WriteTooSoon: FEMB 0 changed', log.output[0])
+        self.assertEqual(client.changed[0], sent)  # No PowerWIB was sent.
+        self.assertIs(await self.node('wib-1', 'Femb0On').read_value(), True)  # Readback restored.
+        self.assertIsNotNone(client.socket)  # The refusal kept the connection.
 
     async def test_failed_femb_write_reports_bad_status(self):
         self.config.devices[0].variables['Femb0On'].writable = True

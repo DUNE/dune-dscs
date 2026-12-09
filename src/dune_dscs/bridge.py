@@ -18,7 +18,13 @@ from asyncua.common.callback import CallbackType
 from google.protobuf.message import DecodeError
 from pysnmp.hlapi.v3arch.asyncio import SnmpEngine
 
-from .bridge_clients import DAPHNE_READS, WIB_READS, BoardClient, PduClient
+from .bridge_clients import (
+    DAPHNE_READS,
+    WIB_READS,
+    BoardClient,
+    PduClient,
+    WriteTooSoon,
+)
 from .metrics import BridgeMetrics
 
 LOG = logging.getLogger(__name__)
@@ -70,6 +76,7 @@ class Device:
     variables: dict[str, Variable]
     community: str = "private"
     period: float = 1.0
+    write_interval: float = 1.0  # Minimum seconds between power changes of one FEMB.
 
 
 @dataclass
@@ -119,6 +126,9 @@ def validate(config):
             raise ValueError(f"{device.id}: expected {scheme}://host:port")
         if not math.isfinite(device.period) or device.period <= 0 or not device.variables:
             raise ValueError(f"{device.id}: period must be positive; variables cannot be empty")
+        if (isinstance(device.write_interval, bool) or not isinstance(device.write_interval, (int, float))
+                or not math.isfinite(device.write_interval) or device.write_interval < 0):
+            raise ValueError(f"{device.id}: write_interval must be a finite number of seconds >= 0")
         for name, variable in device.variables.items():
             if (isinstance(variable.scale, bool) or not isinstance(variable.scale, (int, float))
                     or not math.isfinite(variable.scale) or variable.type != "Double" and variable.scale != 1):
@@ -198,7 +208,7 @@ class Bridge:
                 endpoint = urlsplit(device.endpoint)
                 self.clients[device.id] = PduClient(endpoint.hostname, endpoint.port, device.community,
                     self.snmp, self.config.timeout) if device.kind == "pdu" else BoardClient(
-                        device.kind, device.endpoint, self.context)
+                        device.kind, device.endpoint, self.context, device.write_interval)
             await self.server.start()
             if self.metrics is not None:
                 await self.metrics.start()
@@ -234,7 +244,8 @@ class Bridge:
 
     async def _on_write(self, event, _dispatcher):
         """Forward an accepted OPC UA write to the device. A write to an unavailable device is
-        refused without contacting it; a failed write reports Bad and restores the readback."""
+        refused without contacting it, a change within write_interval of the FEMB's last change is
+        refused; a failed or refused write reports Bad and restores the readback."""
         if not event.is_external:
             return  # The bridge publishing its own readings.
         for index, item in enumerate(event.request_params.NodesToWrite):
@@ -246,11 +257,14 @@ class Bridge:
             try:
                 if device.id not in self.readback or self.readback[device.id][1] != ua.StatusCodes.Good:
                     raise ConnectionError("device unavailable")
-                await asyncio.wait_for(self.clients[device.id].write(variable.source, value), self.config.timeout)
-                LOG.info("%s: wrote %s = %s", device.id, variable.source, value)
+                changed = await asyncio.wait_for(
+                    self.clients[device.id].write(variable.source, value), self.config.timeout)
+                LOG.info("%s: %s %s = %s", device.id, "wrote" if changed else "already", variable.source, value)
             except Exception as exc:  # noqa: BLE001 - report the failure to the writing client.
                 LOG.warning("%s: write %s = %s failed: %s: %s", device.id, variable.source, value, type(exc).__name__, exc)
-                event.response_params[index] = ua.StatusCode(ua.StatusCodes.BadNoCommunication)
+                event.response_params[index] = ua.StatusCode(ua.StatusCodes.BadRequestNotAllowed
+                                                              if isinstance(exc, WriteTooSoon)
+                                                              else ua.StatusCodes.BadNoCommunication)
                 if device.id in self.readback:
                     # The node already holds the requested value; show the device's state again.
                     values, code, last_success = self.readback[device.id]
