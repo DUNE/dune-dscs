@@ -144,6 +144,9 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(task.done())
 
     async def test_stagger_spreads_first_polls_over_one_period(self):
+        """Three devices, period 0.6 s: with stagger their first reads start 0, 0.2 and 0.4 s after the
+        first device (i/N of the period, +-0.05 s); with stagger: false all at 0 s.
+        Run alone: uv run python -m pytest tests/test_bridge.py -k stagger -v"""
         for stagger, expected in ((True, [0, 0.2, 0.4]), (False, [0, 0, 0])):
             with self.subTest(stagger=stagger):
                 self.config.stagger = stagger

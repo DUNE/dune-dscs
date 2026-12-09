@@ -104,3 +104,9 @@ Run all checks locally:
 uv run python -m unittest discover -s tests -v
 uv run ruff check src tests --extend-exclude '*_pb2.py'
 ```
+
+Run one test by part of its name, for example the stagger test:
+
+```bash
+uv run python -m pytest tests/test_bridge.py -k stagger -v
+```
