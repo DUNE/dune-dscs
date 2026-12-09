@@ -23,6 +23,12 @@ Each device needs an `id`, `kind`, `endpoint` and `variables` mapping.
 Its optional `period` is the polling interval in seconds (default 1).
 `timeout` limits each device read; `concurrency` bounds simultaneous reads.
 One task per device prevents overlapping polls or a growing request queue.
+With `stagger: true` (default), device i of N waits i/N of its period before
+its first poll, so the devices do not all start together and queue for the
+read slots in one burst; `stagger: false` starts all polls at once.
+After start-up the bridge calls `gc.freeze()`: the address space and clients
+then stay out of Python's full garbage collections, which otherwise pause all
+polling (about 650 ms at 1000 devices, about 25 ms with the freeze).
 
 Each variable has a `source`, OPC UA `type`, optional `unit` and optional
 `values` mapping. The mapping translates native codes, such as PDU on/off

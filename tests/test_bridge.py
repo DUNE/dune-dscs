@@ -50,7 +50,7 @@ class ConfigTests(unittest.TestCase):
         good = Config([Device('wib-1', 'wib', 'tcp://127.0.0.1:1234',
                               {'Temperature': Variable('sensors.ad7414_49_temp')})])
         invalid = [Config([]), Config(good.devices * 2), Config(good.devices, concurrency=0),
-                   Config(good.devices, timeout=float('nan'))]
+                   Config(good.devices, timeout=float('nan')), Config(good.devices, stagger='yes')]
         for change in ({'kind': 'ipmi'}, {'period': 0}, {'endpoint': 'udp://127.0.0.1:1'},
                        {'variables': {'Available': Variable('sensors.x')}},
                        {'variables': {'Temperature': Variable('unknown.x')}}):
@@ -142,6 +142,28 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
             await self.node('wib-1', 'Temperature').write_value(123.0)
         for task in self.bridge.tasks:
             self.assertFalse(task.done())
+
+    async def test_stagger_spreads_first_polls_over_one_period(self):
+        for stagger, expected in ((True, [0, 0.2, 0.4]), (False, [0, 0, 0])):
+            with self.subTest(stagger=stagger):
+                self.config.stagger = stagger
+                for device in self.config.devices:
+                    device.period = 0.6
+                bridge = Bridge(self.config)
+                first = {}
+                loop = asyncio.get_running_loop()
+
+                async def record(device, limiter, offset=0, original=bridge._poll, first=first, loop=loop):
+                    await asyncio.sleep(offset)
+                    first[device.id] = loop.time()
+                    await original(device, limiter)  # The original waits nothing more.
+                with patch.object(bridge, '_poll', record):
+                    await bridge.start()
+                    await eventually(lambda first=first: asyncio.sleep(0, len(first) == 3))
+                await bridge.close()
+                starts = [first[d.id] - first['wib-1'] for d in self.config.devices]
+                for start, want in zip(starts, expected):
+                    self.assertAlmostEqual(start, want, delta=0.05)
 
     async def test_changed_device_state_reaches_opcua(self):
         await self.start_bridge()
