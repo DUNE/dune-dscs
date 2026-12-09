@@ -21,6 +21,8 @@ process resources and OPC UA read measurements.
 The [example](../examples/bridge.yaml) selects device addresses and measurements.
 Each device needs an `id`, `kind`, `endpoint` and `variables` mapping.
 Its optional `period` is the polling interval in seconds (default 1).
+A WIB's optional `write_interval` is the minimum time in seconds between power
+changes of one FEMB (default 1, 0 turns it off).
 `timeout` limits each device read; `concurrency` bounds simultaneous reads.
 One task per device prevents overlapping polls or a growing request queue.
 
@@ -82,7 +84,10 @@ A client write, such as an Ignition tag write, reads the WIB's FEMB status and
 sends `PowerWIB` with that FEMB changed and the other three unchanged. The write
 returns `BadNoCommunication` when the WIB does not answer within `timeout`, or
 at once, without contacting the WIB, when its last poll failed. A failed write
-restores the node to the last poll's readback. A successful write shows the
+restores the node to the last poll's readback. A write of the state the FEMB
+already has sends no `PowerWIB` and succeeds. A change less than
+`write_interval` after that FEMB's last change returns `BadRequestNotAllowed`
+without sending `PowerWIB`. A successful write shows the
 requested value until the next poll publishes the WIB's readback, so a change
 the WIB accepts but does not apply reverts within one `period`. Polls and writes
 for one device share its connection and run one at a time.

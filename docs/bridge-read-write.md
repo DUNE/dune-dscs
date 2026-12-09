@@ -368,6 +368,17 @@ uv run python examples/scripts/wib_femb_status.py tcp://127.0.0.1:1234 --watch 1
 
 `--watch 1` makes the script ask the emulator again every 1 second, printing one line each time, until you press `Ctrl-C`.
 
+### Repeated and fast clicks
+
+- **Same value again** (a second click before Ignition shows the new state): the FEMB is already in that state, so the bridge sends no `PowerWIB` and logs `wib-001: already femb.femb_power.1 = True`. Ignition sees a normal successful write.
+- **A real change too soon** (switching a FEMB back less than `write_interval` after its last change, default 1 s): the bridge refuses it with `Bad_RequestNotAllowed`, the tag goes back, and the log shows for example:
+
+```
+wib-001: write femb.femb_power.1 = False failed: WriteTooSoon: FEMB 1 changed 0.4 s ago, minimum 1 s between changes
+```
+
+The interval counts per FEMB, so switching FEMB 0 and then FEMB 1 is not limited. Set it per device in the config, e.g. `write_interval: 10`, or `0` to turn it off. It is kept in the bridge's memory, so it starts again from zero when the bridge restarts.
+
 ### When a write fails
 
 - **The WIB is known to be down** (its last read failed, `Available` is false): the bridge refuses the write without contacting the WIB. Ignition gets the failure straight away.
@@ -381,41 +392,45 @@ wib-001: write femb.femb_power.1 = True failed: ConnectionError: device unavaila
 
 The tag briefly shows the clicked value before it goes back, because the OPC UA library stores a write before the bridge forwards it. While the WIB is down the tag has Bad quality, and OPC UA sends no value with a Bad quality, so Ignition keeps its last value with a Bad-quality marker until the WIB answers again.
 
+If the WIB stops answering after `PowerWIB` was sent, it may have switched anyway even though the write is reported as failed; the next read shows the real state.
+
 In Ignition, bind the switch's **Enabled** property to the device's `Available` tag, so the switch can't be clicked while the WIB is down.
 
 ### Implementation details
 
 #### `src/dune_dscs/bridge.py`: the OPC UA side
 
-1. **New config option** (`bridge.py:39`)
-   Each variable has a new setting, `writable`, which is `False` by default. This is what `writable: true` in the YAML sets.
+1. **New config option** (`bridge.py:45`)
+   Each variable has a new setting, `writable`, which is `False` by default. This is what `writable: true` in the YAML sets. Each device also has `write_interval` (`bridge.py:79`, default 1 s).
 
-2. **Config check** (`bridge.py:128-131`)
+2. **Config check** (`bridge.py:138-141`)
    At start-up, the bridge refuses `writable` on anything other than a Boolean `femb.femb_power.0`–`3` of a WIB, so a typo can't make a voltage writable.
 
-3. **Making the node writable** (`bridge.py:193-194`)
+3. **Making the node writable** (`bridge.py:203-204`)
    While building the OPC UA tree, each writable variable's node gets `set_writable()`. That is the OPC UA permission Ignition checks before it lets you write. The bridge also remembers which node belongs to which device and variable (`self.writable`).
 
-4. **Listening for writes** (`bridge.py:165-167`)
+4. **Listening for writes** (`bridge.py:176-178`)
    The OPC UA library (`asyncua`) can call a function after every write. The bridge registers `_on_write` there, but only if at least one variable is writable. This hook is also called for every value the bridge publishes itself, so read-only configs such as the stress tests skip it entirely and run exactly as before.
 
-5. **`_on_write`** (`bridge.py:235`): what happens when Ignition writes
-   - It ignores the bridge's own updates (`is_external`, line 238), so only writes from outside clients like Ignition count.
+5. **`_on_write`** (`bridge.py:245`): what happens when Ignition writes
+   - It ignores the bridge's own updates (`is_external`, line 249), so only writes from outside clients like Ignition count.
    - It ignores writes to nodes that aren't writable, and writes the library already rejected.
-   - If the device's last read failed, it refuses the write without contacting the WIB (line 248).
+   - If the device's last read failed, it refuses the write without contacting the WIB (line 259).
    - Otherwise it calls the WIB client's `write()`, with the normal timeout.
-   - If that fails, it changes the write's answer to `BadNoCommunication`, so Ignition shows that the write failed, and puts the last values read from the WIB back into the tag (`self.readback`, saved after every read at line 304).
+   - If that fails, it changes the write's answer to `BadNoCommunication` (`BadRequestNotAllowed` for a change that came too soon, line 265), so Ignition shows that the write failed, and puts the last values read from the WIB back into the tag (`self.readback`, saved after every read at line 318).
 
 #### `src/dune_dscs/bridge_clients.py`: the WIB side
 
-6. **New `write()` method** (`bridge_clients.py:65`)
+6. **New `write()` method** (`bridge_clients.py:75`)
    It sends two ZMQ messages to the WIB:
    1. `GetFEMBStatus`, to read the current on/off state of all 4 FEMBs;
-   2. `PowerWIB`, with the same 4 states except the one you changed (line 81).
+   2. `PowerWIB`, with the same 4 states except the one you changed (line 101).
+
+   Between the two it stops if the FEMB is already in the requested state (line 91), or if that FEMB changed less than `write_interval` ago (line 93, `WriteTooSoon`). The time of each `PowerWIB` is kept per FEMB in `self.changed` (line 99).
 
    `PowerWIB` always sets all four FEMBs at once, which is why the bridge reads first. Otherwise, switching FEMB 0 could turn off FEMBs 1–3.
 
-7. **A lock per device** (`bridge_clients.py:46`, used at lines 62 and 70)
+7. **A lock per device** (`bridge_clients.py:54`, used at lines 72 and 81)
    Polls and writes use the same ZMQ socket. That socket type (REQ) must strictly alternate send and receive, so a write arriving in the middle of a poll would break it. With the lock, the poll and the write take turns. The old read code is unchanged; it was renamed to `_read` and is now called under the lock.
 
 ---
