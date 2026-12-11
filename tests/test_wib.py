@@ -4,7 +4,13 @@ import unittest
 from google.protobuf.message import DecodeError
 
 from dune_dscs.emulator.protocols._generated import wib_pb2 as pb
-from dune_dscs.emulator.wib import DEAD_READING, SPIKE_VOLTS, Wib
+from dune_dscs.emulator.wib import (
+    DEAD_READING,
+    DEAD_SECONDS,
+    SPIKE_SECONDS,
+    SPIKE_VOLTS,
+    Wib,
+)
 
 
 class WibTests(unittest.IsolatedAsyncioTestCase):
@@ -12,6 +18,11 @@ class WibTests(unittest.IsolatedAsyncioTestCase):
         command = pb.Command()
         command.cmd.Pack(request)
         return response_type.FromString(await model.reply(command.SerializeToString()))
+
+    async def recovered_0v9_after(self, model, seconds):
+        model.started -= seconds
+        sensors = await self.request(model, pb.GetSensors(), pb.GetSensors.Sensors)
+        self.assertEqual(sensors.ltc2991_48_voltages[3], 0.9)
 
     async def test_power_readback_and_independent_devices(self):
         first, second = Wib(), Wib()
@@ -42,26 +53,30 @@ class WibTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_0v9_value_faults(self):
         cases = [
-            ("dead", Wib(dead_0v9=0), DEAD_READING),
-            ("spike", Wib(spike_0v9=0), SPIKE_VOLTS),
+            ("dead", Wib(dead_0v9=0), DEAD_READING, DEAD_SECONDS),
+            ("spike", Wib(spike_0v9=0), SPIKE_VOLTS, SPIKE_SECONDS),
         ]
-        for name, model, expected in cases:
+        for name, model, expected, recovery_time in cases:
             with self.subTest(fault=name):
                 sensors = await self.request(model, pb.GetSensors(), pb.GetSensors.Sensors)
                 self.assertEqual(sensors.ltc2991_48_voltages[3], expected)
+                await self.recovered_after(model, recovery_time+1)
 
     async def test_0v9_nan_fault(self):
         model = Wib(nan_0v9=0)
         sensors = await self.request(model, pb.GetSensors(), pb.GetSensors.Sensors)
         self.assertTrue(math.isnan(sensors.ltc2991_48_voltages[3]))
+        await self.recovered_after(model, DEAD_SECONDS+1)
 
     async def test_0v9_missing_fault(self):
         model = Wib(missing_0v9=0)
         sensors = await self.request(model, pb.GetSensors(), pb.GetSensors.Sensors)
         self.assertEqual(len(sensors.ltc2991_48_voltages), 3)
+        await self.recovered_after(model, DEAD_SECONDS+1)
 
     async def test_garbage_reply(self):
         model = Wib(garbage_reply=0)
         with self.assertRaises(DecodeError):
             await self.request(model, pb.GetSensors(), pb.GetSensors.Sensors)
+        await self.recovered_after(model, DEAD_SECONDS+1)
 
