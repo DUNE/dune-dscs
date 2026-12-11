@@ -60,23 +60,23 @@ class WibTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(fault=name):
                 sensors = await self.request(model, pb.GetSensors(), pb.GetSensors.Sensors)
                 self.assertEqual(sensors.ltc2991_48_voltages[3], expected)
-                await self.recovered_after(model, recovery_time+1)
+                await self.recovered_0v9_after(model, recovery_time+1)
 
     async def test_0v9_nan_fault(self):
         model = Wib(nan_0v9=0)
         sensors = await self.request(model, pb.GetSensors(), pb.GetSensors.Sensors)
         self.assertTrue(math.isnan(sensors.ltc2991_48_voltages[3]))
-        await self.recovered_after(model, DEAD_SECONDS+1)
+        await self.recovered_0v9_after(model, DEAD_SECONDS+1)
 
     async def test_0v9_missing_fault(self):
         model = Wib(missing_0v9=0)
         sensors = await self.request(model, pb.GetSensors(), pb.GetSensors.Sensors)
         self.assertEqual(len(sensors.ltc2991_48_voltages), 3)
-        await self.recovered_after(model, DEAD_SECONDS+1)
+        await self.recovered_0v9_after(model, DEAD_SECONDS+1)
 
     async def test_garbage_reply(self):
         model = Wib(garbage_reply=0)
         with self.assertRaises(DecodeError):
             await self.request(model, pb.GetSensors(), pb.GetSensors.Sensors)
-        await self.recovered_after(model, DEAD_SECONDS+1)
+        await self.recovered_0v9_after(model, DEAD_SECONDS+1)
 
