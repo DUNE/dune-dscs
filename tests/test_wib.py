@@ -75,6 +75,12 @@ class WibTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(sensors.ltc2991_48_voltages), 3)
         await self.recovered_0v9_after(model, DEAD_SECONDS+1)
 
+    async def test_garbage_0v9(self):
+        model = Wib(garbage_0v9=0)
+        sensors = await self.request(model, pb.GetSensors(), pb.GetSensors.Sensors)
+        self.assertNotEqual(sensors.ltc2991_48_voltages[3], 0.9)
+        await self.recovered_0v9_after(model, DEAD_SECONDS+1)
+
     async def test_garbage_reply(self):
         model = Wib(garbage_reply=0)
         with self.assertRaises(DecodeError):
