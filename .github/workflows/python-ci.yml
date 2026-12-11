@@ -9,12 +9,6 @@ on:
   workflow_dispatch:
 
 jobs:
-  check_uv:
-    runs-on: ubuntu-latest
-    steps:
-    - name: Check uv exists
-      run: uv --version
-
   linting:
     runs-on: ubuntu-latest
 
@@ -26,10 +20,6 @@ jobs:
       run: |
         curl -LsSf https://astral.sh/uv/install.sh | sh
 
-    - name: Set up Python environment
-      run: |
-        uv sync
-
     - name: Run ruff
       run: |
         uv run ruff check src tests --output-format=github
@@ -37,8 +27,12 @@ jobs:
   tests:
     runs-on: ubuntu-latest
     steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+    - name: Check out repository
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
 
-      - name: Run tests
-        run: uv run pytest 
+    - name: Install uv
+      run: |
+        curl -LsSf https://astral.sh/uv/install.sh | sh
+
+    - name: Run tests
+      run: uv run pytest 
