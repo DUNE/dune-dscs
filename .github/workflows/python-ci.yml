@@ -5,7 +5,7 @@ on:
   push:
     branches:
       - develop
-  
+
   workflow_dispatch:
 
 jobs:
@@ -35,7 +35,7 @@ jobs:
         curl -LsSf https://astral.sh/uv/install.sh | sh
 
     - name: Run tests
-      run: uv run pytest 
+      run: uv run pytest
 
   check_docs_links:
     runs-on: ubuntu-latest
