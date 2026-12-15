@@ -24,6 +24,7 @@ from dune_dscs.bridge import (
 from dune_dscs.emulator.__main__ import run as run_emulator
 from dune_dscs.emulator.pdu import SWITCH, PduAgent
 from dune_dscs.measure import measure
+from dune_dscs.bridge_clients import BoardClient
 
 
 def free_port(udp=False):
@@ -294,3 +295,13 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertGreater(report['counts']['timeouts'], 0)
         self.assertEqual(report['counts']['timeouts'], report['counts']['failed_requests'])
         self.assertEqual(report['counts']['requests'], report['counts']['failed_requests'])
+
+    async def test_empty_timing_reply(self):
+        replies = [b""]                           # whatever bytes you want the "device" to send
+
+        async def fake_exchange(payload):
+            return replies.pop(0)
+
+        client = BoardClient("wib", "tcp://unused:1", context=None, exchange=fake_exchange)
+        result = await client.read(["timing.ept_status"])
+        print('Result:', result)
