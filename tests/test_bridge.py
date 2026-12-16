@@ -39,6 +39,22 @@ async def eventually(check):
             await asyncio.sleep(0.02)
     await asyncio.wait_for(wait(), 8)
 
+class FakeClient:
+    """Each read returns the next result (a dict) or raises it (an exception); the last one repeats."""
+    def __init__(self, *results):
+        self.results = list(results)
+        self.calls = []
+
+    async def read(self, sources):
+        self.calls.append(sources)
+        result = self.results.pop(0) if len(self.results) > 1 else self.results[0]
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    async def close(self):
+        pass
+
 
 class ConfigTests(unittest.TestCase):
     def test_example_supports_mixed_or_single_technology(self):
@@ -231,20 +247,6 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(good.StatusCode.is_good())
         self.assertGreater(good.SourceTimestamp, bad.SourceTimestamp)
 
-    async def test_invalid_value_mapping_marks_data_bad(self):
-        self.config.devices[2].variables['OutletOn'].values = {7: True}
-        self.bridge = Bridge(self.config)
-        await self.bridge.start()
-        self.client = Client(self.config.endpoint)
-        await self.client.connect()
-        self.index = await self.client.get_namespace_index(NAMESPACE)
-
-        async def decoded_bad():
-            value = await self.node('pdu-1', 'OutletOn').read_data_value(raise_on_bad_status=False)
-            return value.StatusCode.value == ua.StatusCodes.BadDecodingError
-        await eventually(decoded_bad)
-        self.assertFalse(await self.node('pdu-1', 'Available').read_value())
-
     async def test_metrics_and_probe_report_native_timeout_and_bad_quality(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'metrics.json'
@@ -296,12 +298,45 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(report['counts']['timeouts'], report['counts']['failed_requests'])
         self.assertEqual(report['counts']['requests'], report['counts']['failed_requests'])
 
-    async def test_empty_timing_reply(self):
-        replies = [b""]                           # whatever bytes you want the "device" to send
+class BridgeLogicTests(unittest.IsolatedAsyncioTestCase):
+    def node(self, device, name):
+        return self.client.get_node(ua.NodeId(f'Devices.{device}.{name}', self.index))
+
+    async def test_invalid_value_mapping_marks_data_bad(self):
+        OUTLET1_STATE = '1.3.6.1.4.1.13742.6.4.1.2.1.3.1.1'
+        device = Device('pdu-1', 'pdu', 'udp://127.0.0.1:1',
+                        {'OutletOn': Variable(OUTLET1_STATE, 'Boolean', values={7: True})}, period=0.05)
+        config = Config([device], endpoint=f'opc.tcp://127.0.0.1:{free_port()}/test/')
+        fake = FakeClient({OUTLET1_STATE: 8})       # 8 = off, which the mapping doesn't cover
+        self.bridge = Bridge(config, clients={"pdu-1": fake})
+        await self.bridge.start()
+        self.client = Client(config.endpoint)
+        await self.client.connect()
+        self.index = await self.client.get_namespace_index(NAMESPACE)
+
+        async def decoded_bad():
+            value = await self.node('pdu-1', 'OutletOn').read_data_value(raise_on_bad_status=False)
+            return value.StatusCode.value == ua.StatusCodes.BadDecodingError
+        await eventually(decoded_bad)
+        self.assertFalse(await self.node('pdu-1', 'Available').read_value())
+
+class BoardClientTests(unittest.IsolatedAsyncioTestCase):
+    def make_fake_client(self, kind, *replies):
+        """BoardClient whose 'device' answers with each reply in turn; an exception is raised instead."""
+        replies = list(replies)
+        self.sent = []
 
         async def fake_exchange(payload):
-            return replies.pop(0)
+            self.sent.append(payload)
+            reply = replies.pop(0)
+            if isinstance(reply, Exception):
+                raise reply
+            return reply
 
-        client = BoardClient("wib", "tcp://unused:1", context=None, exchange=fake_exchange)
-        result = await client.read(["timing.ept_status"])
-        print('Result:', result)
+        return BoardClient(kind, "tcp://unused:1", context=None, exchange=fake_exchange)
+
+    async def test_empty_timing_reply_reads_zero(self):
+        fake_client = self.make_fake_client("wib", b"")
+
+        result = await fake_client.read(["timing.ept_status"])
+        self.assertEqual(result['timing.ept_status'], 0)
