@@ -24,7 +24,6 @@ from dune_dscs.bridge import (
 from dune_dscs.emulator.__main__ import run as run_emulator
 from dune_dscs.emulator.pdu import SWITCH, PduAgent
 from dune_dscs.measure import measure
-from dune_dscs.bridge_clients import BoardClient
 
 
 def free_port(udp=False):
@@ -315,8 +314,4 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertGreater(report['counts']['timeouts'], 0)
         self.assertEqual(report['counts']['timeouts'], report['counts']['failed_requests'])
         self.assertEqual(report['counts']['requests'], report['counts']['failed_requests'])
-
-class BridgeLogicTests(unittest.IsolatedAsyncioTestCase):
-    def node(self, device, name):
-        return self.client.get_node(ua.NodeId(f'Devices.{device}.{name}', self.index))
 
