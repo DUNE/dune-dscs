@@ -51,11 +51,10 @@ def field(message, path):
 
 
 class BoardClient:
-    def __init__(self, kind, endpoint, context, exchange=None):
+    def __init__(self, kind, endpoint, context):
         self.kind, self.endpoint, self.context = kind, endpoint, context
         self.socket = None
         self.sequence = 0
-        if exchange is not None: self.exchange = exchange
 
     async def close(self):
         if self.socket is not None:
