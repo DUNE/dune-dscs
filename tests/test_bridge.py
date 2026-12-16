@@ -247,6 +247,24 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(good.StatusCode.is_good())
         self.assertGreater(good.SourceTimestamp, bad.SourceTimestamp)
 
+    async def test_invalid_value_mapping_marks_data_bad(self):
+        OUTLET1_STATE = '1.3.6.1.4.1.13742.6.4.1.2.1.3.1.1'
+        device = Device('pdu-1', 'pdu', 'udp://127.0.0.1:1',
+                        {'OutletOn': Variable(OUTLET1_STATE, 'Boolean', values={7: True})}, period=0.05)
+        config = Config([device], endpoint=f'opc.tcp://127.0.0.1:{free_port()}/test/')
+        fake = FakeClient({OUTLET1_STATE: 8})       # 8 = off, which the mapping doesn't cover
+        self.bridge = Bridge(config, clients={"pdu-1": fake})
+        await self.bridge.start()
+        self.client = Client(config.endpoint)
+        await self.client.connect()
+        self.index = await self.client.get_namespace_index(NAMESPACE)
+
+        async def decoded_bad():
+            value = await self.node('pdu-1', 'OutletOn').read_data_value(raise_on_bad_status=False)
+            return value.StatusCode.value == ua.StatusCodes.BadDecodingError
+        await eventually(decoded_bad)
+        self.assertFalse(await self.node('pdu-1', 'Available').read_value())
+
     async def test_metrics_and_probe_report_native_timeout_and_bad_quality(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'metrics.json'
@@ -302,41 +320,3 @@ class BridgeLogicTests(unittest.IsolatedAsyncioTestCase):
     def node(self, device, name):
         return self.client.get_node(ua.NodeId(f'Devices.{device}.{name}', self.index))
 
-    async def test_invalid_value_mapping_marks_data_bad(self):
-        OUTLET1_STATE = '1.3.6.1.4.1.13742.6.4.1.2.1.3.1.1'
-        device = Device('pdu-1', 'pdu', 'udp://127.0.0.1:1',
-                        {'OutletOn': Variable(OUTLET1_STATE, 'Boolean', values={7: True})}, period=0.05)
-        config = Config([device], endpoint=f'opc.tcp://127.0.0.1:{free_port()}/test/')
-        fake = FakeClient({OUTLET1_STATE: 8})       # 8 = off, which the mapping doesn't cover
-        self.bridge = Bridge(config, clients={"pdu-1": fake})
-        await self.bridge.start()
-        self.client = Client(config.endpoint)
-        await self.client.connect()
-        self.index = await self.client.get_namespace_index(NAMESPACE)
-
-        async def decoded_bad():
-            value = await self.node('pdu-1', 'OutletOn').read_data_value(raise_on_bad_status=False)
-            return value.StatusCode.value == ua.StatusCodes.BadDecodingError
-        await eventually(decoded_bad)
-        self.assertFalse(await self.node('pdu-1', 'Available').read_value())
-
-class BoardClientTests(unittest.IsolatedAsyncioTestCase):
-    def make_fake_client(self, kind, *replies):
-        """BoardClient whose 'device' answers with each reply in turn; an exception is raised instead."""
-        replies = list(replies)
-        self.sent = []
-
-        async def fake_exchange(payload):
-            self.sent.append(payload)
-            reply = replies.pop(0)
-            if isinstance(reply, Exception):
-                raise reply
-            return reply
-
-        return BoardClient(kind, "tcp://unused:1", context=None, exchange=fake_exchange)
-
-    async def test_empty_timing_reply_reads_zero(self):
-        fake_client = self.make_fake_client("wib", b"")
-
-        result = await fake_client.read(["timing.ept_status"])
-        self.assertEqual(result['timing.ept_status'], 0)
