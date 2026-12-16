@@ -372,7 +372,7 @@ async def run(bridge):
         # the permanent generation keeps full collections from walking them: ~650 ms -> ~25 ms at N = 1000.
         gc.collect()
         gc.freeze()
-        print(f"OPC UA bridge listening on {config.endpoint} ({len(config.devices)} devices)", flush=True)
+        print(f"OPC UA bridge listening on {bridge.config.endpoint} ({len(bridge.config.devices)} devices)", flush=True)
         stopped = asyncio.create_task(stop.wait())
         done, _ = await asyncio.wait([stopped, *bridge.tasks], return_when=asyncio.FIRST_COMPLETED)
         for task in done - {stopped}:
