@@ -2,6 +2,8 @@
 #    uv export --frozen --no-hashes --no-dev --no-emit-project -o requirements.txt
 aiosqlite==0.22.1
     # via asyncua
+annotated-types==0.8.0
+    # via pydantic
 anyio==4.15.1
     # via asyncua
 asyncua==2.1.0
@@ -26,6 +28,10 @@ pyasn1==0.6.5
     # via pysnmp
 pycparser==3.11 ; implementation_name == 'pypy' or (implementation_name != 'PyPy' and implementation_name != 'pypy' and platform_python_implementation != 'PyPy')
     # via cffi
+pydantic==2.14.4
+    # via dune-dscs
+pydantic-core==2.50.5
+    # via pydantic
 pysnmp==7.1.30
     # via dune-dscs
 python-dateutil==2.9.0.post0
@@ -52,5 +58,10 @@ typing-extensions==4.16.0
     #   asyncua
     #   cryptography
     #   exceptiongroup
+    #   pydantic
+    #   pydantic-core
+    #   typing-inspection
+typing-inspection==0.4.5
+    # via pydantic
 wait-for2==0.4.1 ; python_full_version < '3.12'
     # via asyncua
