@@ -6,25 +6,42 @@ on:
     branches:
       - develop
 
+  workflow_dispatch:
+
 jobs:
-  pylint:
+  linting:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+    - name: Check out repository
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
 
-      - name: Install uv
-        run: |
-          curl -LsSf https://astral.sh/uv/install.sh | sh
+    - name: Install uv
+      run: |
+        curl -LsSf https://astral.sh/uv/install.sh | sh
 
-      - name: Set up Python environment
-        run: |
-          uv sync
+    - name: Run ruff
+      run: |
+        uv run ruff check src tests --output-format=github
 
-      - name: Run ruff
-        run: |
-          uv run ruff check src tests
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+    - name: Check out repository
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
 
-      - name: Run unit tests
-        run: uv run pytest
+    - name: Install uv
+      run: |
+        curl -LsSf https://astral.sh/uv/install.sh | sh
+
+    - name: Run tests
+      run: uv run pytest
+
+  check_docs_links:
+    runs-on: ubuntu-latest
+    steps:
+    - name: Check out repository
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+    - name: Check links
+      uses: lycheeverse/lychee-action@649b0e4890508ea3e11ea6b3ee35ce899a25afd5
