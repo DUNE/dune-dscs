@@ -32,7 +32,8 @@ uv run python -m dune_dscs.emulator wib   # Example of starting the WIB emulator
 
 ### Without uv
 
-Check `python --version` first. Python 3.10 or newer is required.
+Check `python --version` first. Python 3.10 or newer is required, 
+but 3.12 is recommended (one test is unreliable in 3.10).
 Use uv if you cannot install a suitable Python version yourself.
 
 ```bash
