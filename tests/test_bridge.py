@@ -251,6 +251,37 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(good.StatusCode.is_good())
         self.assertGreater(good.SourceTimestamp, bad.SourceTimestamp)
 
+    async def test_healthy_device_updates_while_another_times_out(self):
+        board_0v9 = "sensors.ltc2991_48_voltages.3"
+        variables = {"Board0V9": Variable(board_0v9, "Double")}
+        # Configure two devices which compete for one slot
+        devices = [Device(id=device_id, kind="wib", endpoint="tcp://127.0.0.1:1",
+                          variables=dict(variables), period=0.05)
+                   for device_id in ("slow", "healthy")]
+        self.config = Config(devices, endpoint=f"opc.tcp://127.0.0.1:{free_port()}/test/",
+                            timeout=0.1, concurrency=1)
+
+        await self.start_bridge(clients={"slow": FakeClient(1.0),
+                                         "healthy": FakeClient({board_0v9: 0.9})},
+                                wait_until_available=False)
+
+        async def slow_device_timed_out():
+            return "TimeoutError" in await self.node("slow", "LastError").read_value()
+        await eventually(slow_device_timed_out)
+        slow = await self.node("slow", "Board0V9").read_data_value(raise_on_bad_status=False)
+        self.assertEqual(slow.StatusCode.value, ua.StatusCodes.BadNoCommunication)
+        self.assertFalse(await self.node("slow", "Available").read_value())
+
+        async def healthy_is_available():
+            return await self.node("healthy", "Available").read_value()
+        await eventually(healthy_is_available)
+
+        start = await self.node("healthy", "Sequence").read_value()
+        # Check for at least 3 additional successful reads while slow times out
+        async def healthy_keeps_updating():
+            return await self.node('healthy', 'Sequence').read_value() >= start + 3
+        await eventually(healthy_keeps_updating)
+
     async def test_invalid_value_mapping_marks_data_bad(self):
         OUTLET1_STATE = '1.3.6.1.4.1.13742.6.4.1.2.1.3.1.1'
         device = Device('pdu-1', 'pdu', 'udp://127.0.0.1:1',
