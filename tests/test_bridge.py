@@ -40,7 +40,14 @@ async def eventually(check):
     await asyncio.wait_for(wait(), 8)
 
 class FakeClient:
-    """Each read returns the next result (a dict) or raises it (an exception); the last one repeats."""
+    """Stand-in for a device client (BoardClient or PduClient), so tests can control exactly
+    what the bridge reads without emulators or network traffic.
+
+    Each read uses the next result in self.results; the last one repeats:
+    - a dict ({source: value}) is returned as the reading
+    - an exception is raised
+    - a number means 'take this many seconds to answer' (e.g. to trigger the bridge's timeout)
+    """
     def __init__(self, *results):
         self.results = list(results)
         self.calls = []
@@ -373,7 +380,6 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
                 bad = await self.node("wib-1", "Board0V9").read_data_value(raise_on_bad_status=False)
                 self.assertEqual(bad.StatusCode.value, expected_status)
                 self.assertEqual(bad.SourceTimestamp, await self.node('wib-1', 'LastSuccess').read_value())
-                print(await self.node("wib-1", "LastError").read_value())
                 self.assertIn(expected_text, await self.node("wib-1", "LastError").read_value())
 
                 # The device recovers with a new value.
