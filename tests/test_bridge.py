@@ -39,7 +39,7 @@ async def eventually(check):
             await asyncio.sleep(0.02)
     await asyncio.wait_for(wait(), 8)
 
-class FakeClient:
+class FakeDeviceClient:
     """Stand-in for a device client (BoardClient or PduClient), so tests can control exactly
     what the bridge reads without emulators or network traffic.
 
@@ -268,8 +268,8 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         self.config = Config(devices, endpoint=f"opc.tcp://127.0.0.1:{free_port()}/test/",
                             timeout=0.1, concurrency=1)
 
-        await self.start_bridge(clients={"slow": FakeClient(1.0),
-                                         "healthy": FakeClient({board_0v9: 0.9})},
+        await self.start_bridge(clients={"slow": FakeDeviceClient(1.0),
+                                         "healthy": FakeDeviceClient({board_0v9: 0.9})},
                                 wait_until_available=False)
 
         async def slow_device_timed_out():
@@ -294,7 +294,7 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         device = Device('pdu-1', 'pdu', 'udp://127.0.0.1:1',
                         {'OutletOn': Variable(OUTLET1_STATE, 'Boolean', values={7: True})}, period=0.05)
         self.config = Config([device], endpoint=f'opc.tcp://127.0.0.1:{free_port()}/test/')
-        fake = FakeClient({OUTLET1_STATE: 8})       # 8 = off, which the mapping doesn't cover
+        fake = FakeDeviceClient({OUTLET1_STATE: 8})       # 8 = off, which the mapping doesn't cover
         await self.start_bridge(clients={"pdu-1": fake}, wait_until_available=False)
 
         async def decoded_bad():
@@ -359,7 +359,7 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         device = Device(id="wib-1", kind="wib", endpoint="tcp://127.0.0.1:1",
                         variables={"Board0V9": Variable(board_0v9, "Double")}, period=0.05)
         self.config = Config([device], endpoint=f"opc.tcp://127.0.0.1:{free_port()}/test/", timeout=0.1)
-        fake = FakeClient({board_0v9: 0.9})
+        fake = FakeDeviceClient({board_0v9: 0.9})
         await self.start_bridge(clients={"wib-1": fake})
 
         cases = [
