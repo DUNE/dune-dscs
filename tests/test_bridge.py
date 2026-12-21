@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from asyncua import Client, ua
+from google.protobuf.message import DecodeError
 from pysnmp.proto.api import v2c
 
 from dune_dscs.bridge import (
@@ -37,6 +38,32 @@ async def eventually(check):
         while not await check():
             await asyncio.sleep(0.02)
     await asyncio.wait_for(wait(), 8)
+
+class FakeDeviceClient:
+    """Stand-in for a device client (BoardClient or PduClient), so tests can control exactly
+    what the bridge reads without emulators or network traffic.
+
+    Each read uses the next result in self.results; the last one repeats:
+    - a dict ({source: value}) is returned as the reading
+    - an exception is raised
+    - a number means 'take this many seconds to answer' (e.g. to trigger the bridge's timeout)
+    """
+    def __init__(self, *results):
+        self.results = list(results)
+        self.calls = []
+
+    async def read(self, sources):
+        self.calls.append(sources)
+        result = self.results.pop(0) if len(self.results) > 1 else self.results[0]
+        if isinstance(result, (int, float)):
+            await asyncio.sleep(result)
+            return {}
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    async def close(self):
+        pass
 
 
 class ConfigTests(unittest.TestCase):
@@ -101,13 +128,14 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         self.tasks.append(task)
         return task
 
-    async def start_bridge(self):
-        self.bridge = Bridge(self.config)
+    async def start_bridge(self, clients=None, wait_until_available=True):
+        self.bridge = Bridge(self.config, clients=clients)
         await self.bridge.start()
         self.client = Client(self.config.endpoint)
         await self.client.connect()
         self.index = await self.client.get_namespace_index(NAMESPACE)
-        await eventually(self.all_available)
+        if wait_until_available:
+            await eventually(self.all_available)
 
     def node(self, device, name):
         return self.client.get_node(ua.NodeId(f'Devices.{device}.{name}', self.index))
@@ -230,13 +258,44 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(good.StatusCode.is_good())
         self.assertGreater(good.SourceTimestamp, bad.SourceTimestamp)
 
+    async def test_healthy_device_updates_while_another_times_out(self):
+        board_0v9 = "sensors.ltc2991_48_voltages.3"
+        variables = {"Board0V9": Variable(board_0v9, "Double")}
+        # Configure two devices which compete for one slot
+        devices = [Device(id=device_id, kind="wib", endpoint="tcp://127.0.0.1:1",
+                          variables=dict(variables), period=0.05)
+                   for device_id in ("slow", "healthy")]
+        self.config = Config(devices, endpoint=f"opc.tcp://127.0.0.1:{free_port()}/test/",
+                            timeout=0.1, concurrency=1)
+
+        await self.start_bridge(clients={"slow": FakeDeviceClient(1.0),
+                                         "healthy": FakeDeviceClient({board_0v9: 0.9})},
+                                wait_until_available=False)
+
+        async def slow_device_timed_out():
+            return "TimeoutError" in await self.node("slow", "LastError").read_value()
+        await eventually(slow_device_timed_out)
+        slow = await self.node("slow", "Board0V9").read_data_value(raise_on_bad_status=False)
+        self.assertEqual(slow.StatusCode.value, ua.StatusCodes.BadNoCommunication)
+        self.assertFalse(await self.node("slow", "Available").read_value())
+
+        async def healthy_is_available():
+            return await self.node("healthy", "Available").read_value()
+        await eventually(healthy_is_available)
+
+        start = await self.node("healthy", "Sequence").read_value()
+        # Check for at least 3 additional successful reads while slow times out
+        async def healthy_keeps_updating():
+            return await self.node('healthy', 'Sequence').read_value() >= start + 3
+        await eventually(healthy_keeps_updating)
+
     async def test_invalid_value_mapping_marks_data_bad(self):
-        self.config.devices[2].variables['OutletOn'].values = {7: True}
-        self.bridge = Bridge(self.config)
-        await self.bridge.start()
-        self.client = Client(self.config.endpoint)
-        await self.client.connect()
-        self.index = await self.client.get_namespace_index(NAMESPACE)
+        OUTLET1_STATE = '1.3.6.1.4.1.13742.6.4.1.2.1.3.1.1'
+        device = Device('pdu-1', 'pdu', 'udp://127.0.0.1:1',
+                        {'OutletOn': Variable(OUTLET1_STATE, 'Boolean', values={7: True})}, period=0.05)
+        self.config = Config([device], endpoint=f'opc.tcp://127.0.0.1:{free_port()}/test/')
+        fake = FakeDeviceClient({OUTLET1_STATE: 8})       # 8 = off, which the mapping doesn't cover
+        await self.start_bridge(clients={"pdu-1": fake}, wait_until_available=False)
 
         async def decoded_bad():
             value = await self.node('pdu-1', 'OutletOn').read_data_value(raise_on_bad_status=False)
@@ -294,3 +353,39 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertGreater(report['counts']['timeouts'], 0)
         self.assertEqual(report['counts']['timeouts'], report['counts']['failed_requests'])
         self.assertEqual(report['counts']['requests'], report['counts']['failed_requests'])
+
+    async def test_read_failures_mark_data_bad_then_recover(self):
+        board_0v9 = "sensors.ltc2991_48_voltages.3"
+        device = Device(id="wib-1", kind="wib", endpoint="tcp://127.0.0.1:1",
+                        variables={"Board0V9": Variable(board_0v9, "Double")}, period=0.05)
+        self.config = Config([device], endpoint=f"opc.tcp://127.0.0.1:{free_port()}/test/", timeout=0.1)
+        fake = FakeDeviceClient({board_0v9: 0.9})
+        await self.start_bridge(clients={"wib-1": fake})
+
+        cases = [
+            ("timeout"     , 1.0                      , ua.StatusCodes.BadNoCommunication, "TimeoutError"),
+            ("decode error", DecodeError("junk")      , ua.StatusCodes.BadDecodingError  , "DecodeError"),
+            ("connection"  , ConnectionError("down")  , ua.StatusCodes.BadNoCommunication, "ConnectionError"),
+            ("nan reading" , {board_0v9: float("nan")}, ua.StatusCodes.BadDecodingError  , "ValueError"),
+        ]
+
+        async def unavailable():
+            return not await self.node("wib-1", "Available").read_value()
+
+        for name, result, expected_status, expected_text in cases:
+            with self.subTest(failure=name):
+                fake.results = [result]
+
+                await eventually(unavailable)
+                bad = await self.node("wib-1", "Board0V9").read_data_value(raise_on_bad_status=False)
+                self.assertEqual(bad.StatusCode.value, expected_status)
+                self.assertEqual(bad.SourceTimestamp, await self.node('wib-1', 'LastSuccess').read_value())
+                self.assertIn(expected_text, await self.node("wib-1", "LastError").read_value())
+
+                # The device recovers with a new value.
+                fake.results = [{board_0v9: 0.91}]
+                await eventually(self.all_available)
+                recovered = await self.node("wib-1", "Board0V9").read_data_value()
+                self.assertEqual(recovered.Value.Value, 0.91)
+                self.assertGreater(recovered.SourceTimestamp, bad.SourceTimestamp)
+

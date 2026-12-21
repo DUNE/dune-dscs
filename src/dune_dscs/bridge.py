@@ -155,11 +155,12 @@ def validate(config):
 
 
 class Bridge:
-    def __init__(self, config, metrics_path=None, metrics_interval=5):
+    def __init__(self, config, clients=None, metrics_path=None, metrics_interval=5):
         validate(config)
         self.config = config
         self.server = Server()
-        self.clients, self.nodes = {}, {}
+        self.clients = dict(clients or {})
+        self.nodes = {}
         self.tasks = []
         self.locks = {}
         self.commands = {}
@@ -169,6 +170,13 @@ class Bridge:
         self._started = False
         self.metrics = BridgeMetrics(config.devices, metrics_path, metrics_interval) if metrics_path else None
 
+    def _make_client(self, device):
+        if device.kind == "pdu":
+            endpoint = urlsplit(device.endpoint)
+            return PduClient(endpoint.hostname, endpoint.port, device.community,
+                            self.snmp, self.config.timeout)
+        return BoardClient(device.kind, device.endpoint, self.context)
+
     async def start(self):
         if self._started:
             raise RuntimeError("bridge is already started")
@@ -177,6 +185,9 @@ class Bridge:
             self.context = zmq.asyncio.Context()
             if any(d.kind == "pdu" for d in self.config.devices):
                 self.snmp = SnmpEngine()
+            for device in self.config.devices:
+                if device.id not in self.clients:
+                    self.clients[device.id] = self._make_client(device)
             await self.server.init()
             self.server.set_endpoint(self.config.endpoint)
             self.server.set_server_name("DUNE slow controls bridge")
@@ -205,10 +216,6 @@ class Bridge:
                     await node.write_value(ua.DataValue(
                         ua.Variant(initial, TYPES[variable.type]),
                         StatusCode=ua.StatusCode(ua.StatusCodes.BadWaitingForInitialData)))
-                endpoint = urlsplit(device.endpoint)
-                self.clients[device.id] = PduClient(endpoint.hostname, endpoint.port, device.community,
-                    self.snmp, self.config.timeout) if device.kind == "pdu" else BoardClient(
-                        device.kind, device.endpoint, self.context)
                 self.locks[device.id] = asyncio.Lock()
                 if device.command_timeout is not None:
                     for name in COMMANDS[device.kind]:
@@ -354,8 +361,7 @@ class Bridge:
             await asyncio.sleep(max(0.01, device.period - elapsed))
 
 
-async def run(config, metrics_path=None, metrics_interval=5):
-    bridge = Bridge(config, metrics_path, metrics_interval)
+async def run(bridge):
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
     loop.add_signal_handler(signal.SIGTERM, stop.set)
@@ -366,7 +372,7 @@ async def run(config, metrics_path=None, metrics_interval=5):
         # the permanent generation keeps full collections from walking them: ~650 ms -> ~25 ms at N = 1000.
         gc.collect()
         gc.freeze()
-        print(f"OPC UA bridge listening on {config.endpoint} ({len(config.devices)} devices)", flush=True)
+        print(f"OPC UA bridge listening on {bridge.config.endpoint} ({len(bridge.config.devices)} devices)", flush=True)
         stopped = asyncio.create_task(stop.wait())
         done, _ = await asyncio.wait([stopped, *bridge.tasks], return_when=asyncio.FIRST_COMPLETED)
         for task in done - {stopped}:
@@ -393,7 +399,7 @@ def main():
         if args.endpoint:
             config.endpoint = args.endpoint
         logging.basicConfig(level=logging.INFO)
-        asyncio.run(run(config, args.metrics, args.metrics_interval))
+        asyncio.run(run(Bridge(config, metrics_path=args.metrics, metrics_interval=args.metrics_interval)))
     except KeyboardInterrupt:
         pass
     except (ValueError, TypeError, KeyError, AttributeError) as exc:
